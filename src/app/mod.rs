@@ -35,9 +35,9 @@ use self::platform::PlatformHost;
 
 const FREDOKA_BOLD: &[u8] = include_bytes!("../../assets/fonts/Fredoka-Bold.ttf");
 
-const SHORTCUT_PAUSE: &str = "web-game.pause";
-const SHORTCUT_RESTART: &str = "web-game.restart";
-const SHORTCUT_CONFIRM: &str = "web-game.confirm";
+const SHORTCUT_PAUSE: &str = "essence-warriors.pause";
+const SHORTCUT_RESTART: &str = "essence-warriors.restart";
+const SHORTCUT_CONFIRM: &str = "essence-warriors.confirm";
 
 fn ensure_fonts() {
     static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -331,7 +331,7 @@ pub fn run_desktop() -> anyhow::Result<()> {
         app: App::new(),
         previous: Instant::now(),
     };
-    repame_shell::run_desktop("Web Game", (1280, 720), move |sched, ctx| {
+    repame_shell::run_desktop("Essence Warriors", (1280, 720), move |sched, ctx| {
         runtime.view(sched, ctx)
     })
 }

@@ -1,20 +1,20 @@
 [package]
-name = "web-game"
+name = "essence-warriors"
 version = "0.1.0"
 edition = "2024"
-description = "web-game - a repame + repose arcade template for Poki and other web portals"
-repository = "https://github.com/mlm-games/web-game"
+description = "Essence Warriors - a top-down twin-stick roguelite with vector rigs, built for web portals"
+repository = "https://github.com/mlm-games/essence-warriors"
 keywords = ["gamedev", "game", "2d", "repose", "repame"]
 categories = ["game-development"]
 rust-version = "1.98"
-default-run = "web-game"
+default-run = "essence-warriors"
 
 [lib]
-name = "web_game"
+name = "essence_warriors"
 crate-type = ["cdylib", "rlib"]
 
 [[bin]]
-name = "web-game"
+name = "essence-warriors"
 path = "src/main.rs"
 
 [dependencies]

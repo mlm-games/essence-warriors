@@ -88,7 +88,7 @@ impl PlatformHost {
         let bridge = Rc::new(bridge);
         let inbox = Rc::new(RefCell::new(Inbox::default()));
         Self::listen(&bridge, &inbox);
-        log::info!("web-game: platform {}", bridge_label(&bridge));
+        log::info!("essence-warriors: platform {}", bridge_label(&bridge));
         Self {
             host: Host::Web(bridge, inbox),
             unsupported_break: 0.0,
@@ -354,10 +354,10 @@ impl PlatformHost {
                 }
                 let code = outcome.err().and_then(|e| e.code());
                 if matches!(code, Some(ErrorCode::StorageQuotaExceeded)) {
-                    log::warn!("web-game: the cloud is full; local save stands");
+                    log::warn!("essence-warriors: the cloud is full; local save stands");
                     return;
                 }
-                log::warn!("web-game: the cloud refused the save");
+                log::warn!("essence-warriors: the cloud refused the save");
                 retry.set(true);
             },
         );

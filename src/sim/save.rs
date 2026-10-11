@@ -7,10 +7,10 @@ use game_utils::save_store::SaveStore;
 use game_utils::storage::FsStorage;
 use serde::{Deserialize, Serialize};
 
-const APP: &str = "web_game.json";
+const APP: &str = "essence_warriors.json";
 
 /// The cloud key `Bridge.storage` holds this save under.
-pub const CLOUD_KEY: &str = "web_game_save";
+pub const CLOUD_KEY: &str = "essence_warriors_save";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SaveData {

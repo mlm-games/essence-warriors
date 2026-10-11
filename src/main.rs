@@ -1,3 +1,3 @@
 fn main() {
-    web_game::run();
+    essence_warriors::run();
 }

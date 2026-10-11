@@ -396,7 +396,7 @@ pub fn apply_intents(world: &mut World) {
             save.save_data();
             save.data.muted
         };
-        log::info!("web-game: muted {muted}");
+        log::info!("essence-warriors: muted {muted}");
     }
     let transitioning = world.resource::<Transition>().running();
     if intents.play && phase == Phase::Menu && panel != Panel::None && !transitioning {
