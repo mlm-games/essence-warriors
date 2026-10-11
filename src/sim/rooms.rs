@@ -11,8 +11,8 @@ use super::buffs;
 use super::enemies::{self, EnemyKind};
 use super::rng::Rng;
 use super::state::{
-    Bullet, Chest, Drop, PendingAction, Phase, Pickup, Player, RunState, SfxCue, WORLD, begin,
-    queue_sfx,
+    Bullet, Chest, Drop, PendingAction, Phase, Pickup, Player, RunState, SfxCue, Shrine, WORLD,
+    begin, queue_sfx,
 };
 use super::weapons::{self, WeaponId};
 
@@ -276,6 +276,18 @@ fn spawn(world: &mut World, at: Vec2, pickup: Pickup) {
         pos: at,
         bob: at.x * 0.01,
         pickup,
+    });
+}
+
+/// Stand the coin shrine in the corner of a room. It is the only thing coins
+/// buy, so it has to exist: a currency with no sink is a number on the HUD.
+pub fn spawn_shrine(world: &mut World, at: Vec2) {
+    let run = world.resource::<RunState>();
+    let price = Shrine::price_for(run.stage, run.floor);
+    world.spawn(Shrine {
+        pos: at,
+        price,
+        cooldown: 0.0,
     });
 }
 

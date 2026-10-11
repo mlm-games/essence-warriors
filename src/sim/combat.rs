@@ -11,7 +11,7 @@ use super::buffs;
 use super::enemies::{self, Enemy, EnemyKind, def};
 use super::state::{
     ARMOR_REGEN_DELAY, ARMOR_REGEN_RATE, Bullet, Chest, Drop, MELEE_RANGE, PLAYER_R, Pickup,
-    Player, Pops, RunState, SfxCue, WORLD, queue_sfx,
+    Player, Pops, RunState, SfxCue, Shrine, WORLD, queue_sfx,
 };
 use super::status::{self, Status, Statuses};
 use super::weapons;
@@ -515,8 +515,8 @@ pub fn melee_target_in_reach(world: &mut World, pos: Vec2) -> bool {
         .any(|enemy| enemy.pos.distance(pos) <= MELEE_RANGE + def(enemy.kind).radius)
 }
 
-/// Coins, energy orbs, weapons and potions on the floor, and the chest that
-/// holds the room's real reward.
+/// Coins, energy orbs, weapons and potions on the floor, the chest that holds
+/// the room's reward, and the shrine that spends what you earned.
 pub fn pickups(world: &mut World) {
     if !world.resource::<RunState>().playing() {
         return;
@@ -546,6 +546,53 @@ pub fn pickups(world: &mut World) {
         let mut rng = super::rng::Rng::new((at.x * 13.0) as u64 ^ at.y as u64 ^ 0xC4E57);
         super::rooms::open_chest(world, at, &mut rng);
         queue_sfx(world, SfxCue::Chest);
+    }
+
+    // The shrine: coins buy energy, and the price climbs with depth.
+    let shrines: Vec<(Entity, Vec2, i32, f32)> = world
+        .query::<(Entity, &Shrine)>()
+        .iter(world)
+        .map(|(entity, shrine)| (entity, shrine.pos, shrine.price, shrine.cooldown))
+        .collect();
+    for (entity, at, price, cooldown) in shrines {
+        if cooldown > 0.0 || at.distance(ppos) > 46.0 {
+            continue;
+        }
+        let coins = world.resource::<RunState>().coins;
+        if coins < price {
+            continue;
+        }
+        world.resource_mut::<RunState>().coins = coins - price;
+        {
+            let mut q = world.query::<&mut Player>();
+            if let Some(mut player) = q.iter_mut(world).next() {
+                player.energy = (player.energy + 60.0).min(player.energy_max());
+            }
+        }
+        if let Ok(mut entity_ref) = world.get_entity_mut(entity)
+            && let Some(mut shrine) = entity_ref.get_mut::<Shrine>()
+        {
+            // The next purchase is dearer, and there is a beat between them.
+            shrine.price = shrine.price + (shrine.price / 4).max(1);
+            shrine.cooldown = 0.6;
+        }
+        world
+            .resource_mut::<Pops>()
+            .list
+            .push((at, super::state::POP_LIFE, -price));
+        queue_sfx(world, SfxCue::Chest);
+    }
+    let dt = world.resource::<repame_sim::SimTime>().delta_secs;
+    for entity in world
+        .query_filtered::<Entity, With<Shrine>>()
+        .iter(world)
+        .collect::<Vec<_>>()
+    {
+        if let Ok(mut entity_ref) = world.get_entity_mut(entity)
+            && let Some(mut shrine) = entity_ref.get_mut::<Shrine>()
+        {
+            shrine.cooldown = (shrine.cooldown - dt).max(0.0);
+        }
     }
 
     let near: Vec<(Entity, Vec2, Pickup)> = world

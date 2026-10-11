@@ -11,7 +11,7 @@ use super::rng::Rng;
 use super::state::{Bullet, POP_LIFE, Player, Pops, RunState, SfxCue, WORLD, queue_sfx};
 use super::status::{self, Status, Statuses};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EnemyKind {
     /// The basic shooter: stops, aims, fires once.
     Grunt,

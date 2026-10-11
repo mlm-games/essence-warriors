@@ -395,6 +395,25 @@ pub struct Chest {
     pub opened: bool,
 }
 
+/// The coin shrine: the in-run sink. Coins buy energy, and the price climbs
+/// with depth so a shrine met early is a bargain and one met deep is not.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Shrine {
+    pub pos: Vec2,
+    /// How many coins the next purchase costs.
+    pub price: i32,
+    /// Seconds between purchases, so standing on it is not a faucet.
+    pub cooldown: f32,
+}
+
+impl Shrine {
+    /// The price curve: fifteen coins at the start of a stage, rising as the
+    /// floor goes on.
+    pub fn price_for(stage: u32, floor: u32) -> i32 {
+        15 + (stage as i32 - 1) * 20 + (floor as i32 - 1) * 5
+    }
+}
+
 /// Live input, fed by the shell from the keyboard, the sticks and the mouse.
 #[derive(Resource, Clone, Copy, Debug, Default)]
 pub struct InputState {
@@ -669,6 +688,11 @@ fn build_room(world: &mut World, floor: u32) {
     world.insert_resource(arena);
     world.insert_resource(room);
     world.resource_mut::<RunState>().quota = quota;
+    // The shrine stands in a corner of every room but a boss's, so coins have
+    // somewhere to go from the first fight of a run.
+    if arena::boss_of(floor).is_none() {
+        rooms::spawn_shrine(world, Vec2::new(WORLD[0] * 0.12, WORLD[1] * 0.16));
+    }
 }
 
 /// The run ends: bank the essence, then show the interstitial.

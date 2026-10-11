@@ -366,6 +366,64 @@ fn buying_a_warrior_spends_essence_and_picks_it() {
 }
 
 #[test]
+fn coins_buy_energy_at_the_shrine_and_the_price_climbs() {
+    let mut world = world();
+    start(&mut world);
+    let shrine = world
+        .query::<&essence_warriors::sim::state::Shrine>()
+        .iter(&world)
+        .next()
+        .copied()
+        .expect("a shrine");
+    assert!(
+        shrine.price > 0,
+        "a currency with no sink is just a number on the HUD"
+    );
+    {
+        let mut q = world.query::<&mut Player>();
+        let mut player = q.iter_mut(&mut world).next().expect("player");
+        player.pos = shrine.pos;
+        player.energy = 0.0;
+    }
+    // Too poor: nothing happens.
+    {
+        let mut run = world.resource_mut::<RunState>();
+        run.coins = shrine.price - 1;
+    }
+    let mut schedule = build_schedule();
+    run(&mut world, &mut schedule, 0.1);
+    assert_eq!(world.resource::<RunState>().coins, shrine.price - 1);
+    assert_eq!(player(&mut world).energy, 0.0);
+
+    // Able to pay: energy for coins, at a higher price next time. One second
+    // allows two visits because the shrine has a beat between purchases, so
+    // the assertion is on the ledger, not on an exact number.
+    let budget = shrine.price * 4;
+    {
+        let mut run = world.resource_mut::<RunState>();
+        run.coins = budget;
+    }
+    let mut schedule = build_schedule();
+    run(&mut world, &mut schedule, 0.1);
+    assert_eq!(
+        world.resource::<RunState>().coins,
+        budget - shrine.price,
+        "one visit, one purchase"
+    );
+    assert!(
+        player(&mut world).energy > 0.0,
+        "the shrine should hand over energy"
+    );
+    let after = world
+        .query::<&essence_warriors::sim::state::Shrine>()
+        .iter(&world)
+        .next()
+        .map(|shrine| shrine.price)
+        .expect("a shrine");
+    assert!(after > shrine.price, "the price climbs with every purchase");
+}
+
+#[test]
 fn a_blessing_level_offers_three_and_keeps_one() {
     let mut world = world();
     start(&mut world);

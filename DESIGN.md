@@ -156,25 +156,26 @@ export.
 - Enemies are coded by hue, never shape alone: chasers cyan, shooters coral,
   chargers pink, splitters green, bosses gold. The player is cream/gold.
 - Weapon tier reads as outline weight and core fill, not new art.
-- Rigs to author, artboard sizes in design units:
+- Rigs, authored in renamite. Authored and wired:
 
-| Rig | Size | Playback |
+| Rig | Size | Notes |
 | --- | --- | --- |
-| `volt` (player + 4 unlocked skins) | 62 | idle bob, dash stretch |
-| `wisp` | 44 | hover |
-| `spitter` | 52 | windup frame |
-| `ram` | 58 | crouch + dash frames |
-| `bloom` / `mote` | 52 / 26 | jitter |
-| `weaver` | 46 | orbit bob |
-| `kiln` / `spire` / `king` | 120 / 120 / 150 | raise + fire frames |
-| projectiles: `spark`, `thorn`, `bolt`, `lance`, `arc`, `shell` | 12 / 18 / 14 / 26 / 10 / 16 | spin where useful |
-| pickups: `essence`, `heart`, `chest`, `buff` icons | 24 / 26 / 46 / 30 | pulse |
-| `arena` (backdrop, 3 stage tints) | 960×540 | static |
+| `player` | 64 | hood, ink visor, two gold eyes |
+| `grunt` | 44 | cream body, ink eye band, pistol stub |
+| `boar` | 52 | low and wide, two horns, it charges |
+| `shaman` | 48 | hooded, green orb on a staff |
+| `cactus` | 44×56 | tall, arms out, pink bloom |
+| `flower` | 46 | four petals, a cream core |
+| `giant` | 68 | two fists, heavy brow |
+| `archer` | 48 | hooded, drawn bow |
+| `kiln` / `spire` / `king` | 120 / 120 / 150 | furnace, split crown, crowned jaw |
 
-- `src/rigs.rs` becomes a host *pool* per rig type (zipping entities to one
-  host each, as today, breaks at 40 enemies): one `Vec<PlayerHostRef>` per type
-  indexed by entity order, wraparound at the pool cap, playback ticked per host
-  exactly as now.
+- Still to author: projectile rigs per weapon class, heart/chest/buff icons,
+  per-stage backdrop tints, and a skin per unlocked warrior.
+
+- `src/rigs.rs` is a host *pool* per rig type: one `Vec<PlayerHostRef>` per
+  archetype, indexed by entity order, wrapping at the pool cap, playback ticked
+  per host. Zipping one host per entity breaks the moment a room fills up.
 - Text: Fredoka Bold, cream with an ink stroke on the arena, plain ink on cream
   cards, always `single_line`. No new fonts, no Material Symbols in the arena.
 

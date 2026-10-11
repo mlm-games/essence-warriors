@@ -17,20 +17,40 @@ use repose_core::{Dp, RenderContext};
 use repose_ui::{Box as RBox, Spacer, ViewExt as _, ZStack};
 
 use crate::sim::arena::Arena;
-use crate::sim::enemies::{Enemy, EnemyKind, def, is_boss};
+use crate::sim::enemies::{Enemy, EnemyKind, def};
 use crate::sim::rooms::Room;
-use crate::sim::state::{Bullet, Chest, Drop, PLAYER_R, Pickup, Player, Pops, RunState};
+use crate::sim::state::{Bullet, Chest, Drop, PLAYER_R, Pickup, Player, Pops, RunState, Shrine};
 use crate::sim::status::Statuses;
 use crate::sim::weapons::{Prop, Tier};
-use crate::ui::palette::{self, label, rect};
+use crate::ui::palette::{self, CREAM, PINK, label, rect};
 
 const BACKDROP: &str = include_str!("../assets/rigs/backdrop.ren");
-const PLAYER: &str = include_str!("../assets/rigs/blob.ren");
+const PLAYER: &str = include_str!("../assets/rigs/player.ren");
 const COIN: &str = include_str!("../assets/rigs/coin.ren");
 const BURST: &str = include_str!("../assets/rigs/burst.ren");
+const GRUNT: &str = include_str!("../assets/rigs/grunt.ren");
+const BOAR: &str = include_str!("../assets/rigs/boar.ren");
+const SHAMAN: &str = include_str!("../assets/rigs/shaman.ren");
+const CACTUS: &str = include_str!("../assets/rigs/cactus.ren");
+const FLOWER: &str = include_str!("../assets/rigs/flower.ren");
+const GIANT: &str = include_str!("../assets/rigs/giant.ren");
+const ARCHER: &str = include_str!("../assets/rigs/archer.ren");
+const KILN: &str = include_str!("../assets/rigs/kiln.ren");
+const SPIRE: &str = include_str!("../assets/rigs/spire.ren");
+const KING: &str = include_str!("../assets/rigs/king.ren");
 
 const COIN_HOSTS: usize = 28;
 const BURST_SLOTS: usize = 12;
+/// Live bodies per enemy rig. A busy room wraps rather than allocating, which
+/// is the whole reason these are pools and not one host per entity.
+const GRUNT_HOSTS: usize = 12;
+const BOAR_HOSTS: usize = 8;
+const SHAMAN_HOSTS: usize = 6;
+const CACTUS_HOSTS: usize = 6;
+const FLOWER_HOSTS: usize = 6;
+const GIANT_HOSTS: usize = 4;
+const ARCHER_HOSTS: usize = 6;
+const BOSS_HOSTS: usize = 1;
 
 /// A rig type's worth of hosts, handed out by index and wrapped at the cap.
 struct Pool {
@@ -64,6 +84,16 @@ pub struct Rigs {
     player: Pool,
     coins: Pool,
     bursts: Pool,
+    grunt: Pool,
+    boar: Pool,
+    shaman: Pool,
+    cactus: Pool,
+    flower: Pool,
+    giant: Pool,
+    archer: Pool,
+    kiln: Pool,
+    spire: Pool,
+    king: Pool,
 }
 
 impl Default for Rigs {
@@ -80,6 +110,33 @@ impl Rigs {
             player: Pool::new("player", PLAYER, 1),
             coins: Pool::new("coin", COIN, COIN_HOSTS),
             bursts: Pool::new("burst", BURST, BURST_SLOTS),
+            grunt: Pool::new("grunt", GRUNT, GRUNT_HOSTS),
+            boar: Pool::new("boar", BOAR, BOAR_HOSTS),
+            shaman: Pool::new("shaman", SHAMAN, SHAMAN_HOSTS),
+            cactus: Pool::new("cactus", CACTUS, CACTUS_HOSTS),
+            flower: Pool::new("flower", FLOWER, FLOWER_HOSTS),
+            giant: Pool::new("giant", GIANT, GIANT_HOSTS),
+            archer: Pool::new("archer", ARCHER, ARCHER_HOSTS),
+            kiln: Pool::new("kiln", KILN, BOSS_HOSTS),
+            spire: Pool::new("spire", SPIRE, BOSS_HOSTS),
+            king: Pool::new("king", KING, BOSS_HOSTS),
+        }
+    }
+
+    /// The rig pool a given archetype draws from. One place decides both which
+    /// art a body wears and how many hosts back it.
+    fn enemy_pool(&self, kind: EnemyKind) -> &Pool {
+        match kind {
+            EnemyKind::Grunt => &self.grunt,
+            EnemyKind::Boar => &self.boar,
+            EnemyKind::Shaman => &self.shaman,
+            EnemyKind::Cactus => &self.cactus,
+            EnemyKind::Flower => &self.flower,
+            EnemyKind::Giant => &self.giant,
+            EnemyKind::EliteArcher => &self.archer,
+            EnemyKind::Kiln => &self.kiln,
+            EnemyKind::Spire => &self.spire,
+            EnemyKind::King => &self.king,
         }
     }
 
@@ -94,6 +151,24 @@ impl Rigs {
         self.player.tick(dt);
         self.coins.tick(dt);
         self.bursts.tick(dt);
+        for pool in self.enemy_pools() {
+            pool.tick(dt);
+        }
+    }
+
+    fn enemy_pools(&self) -> [&Pool; 10] {
+        [
+            &self.grunt,
+            &self.boar,
+            &self.shaman,
+            &self.cactus,
+            &self.flower,
+            &self.giant,
+            &self.archer,
+            &self.kiln,
+            &self.spire,
+            &self.king,
+        ]
     }
 
     /// Everything below the UI. `vp` is the live surface in dp; the grid
@@ -165,9 +240,10 @@ impl Rigs {
         }
     }
 
-    /// Enemies are colour-coded bodies with an ink outline and a cream eye; a
-    /// telegraphing enemy wears an expanding ring before its dangerous frame,
-    /// and an alight one burns coral.
+    /// Every enemy is its authored rig, tinted by status: an alight one burns
+    /// coral, a frozen one goes cyan, a poisoned one greens. A champion wears
+    /// the purple shell underneath. A telegraphing enemy wears an expanding
+    /// ring before its dangerous frame, because the ring is the warning.
     fn enemy_layers(
         &self,
         world: &mut World,
@@ -178,71 +254,47 @@ impl Rigs {
     ) {
         let statuses: Vec<Statuses> = world.query::<&Statuses>().iter(world).copied().collect();
         let mut q = world.query::<&Enemy>();
-        let seen: Vec<(Vec2, EnemyKind, f32, f32, bool, bool, bool, bool)> = q
+        let seen: Vec<(Vec2, EnemyKind, f32, f32, bool, Statuses)> = q
             .iter(world)
             .enumerate()
             .map(|(index, enemy)| {
-                let status = statuses.get(index).copied().unwrap_or_default();
                 (
                     enemy.pos,
                     enemy.kind,
                     enemy.teleg,
                     enemy.hit_flash,
                     enemy.champion,
-                    status.burn_t > 0.0,
-                    status.freeze_t > 0.0 || status.stun_t > 0.0,
-                    status.poison_t > 0.0,
+                    statuses.get(index).copied().unwrap_or_default(),
                 )
             })
             .collect();
-        for (pos, kind, teleg, flash, champion, burning, chilled, poisoned) in seen {
+        let mut used: std::collections::HashMap<EnemyKind, usize> = Default::default();
+        for (pos, kind, teleg, flash, champion, status) in seen {
             let radius = def(kind).radius;
-            let mut colour = enemy_colour(kind);
+            let size = radius * 2.5;
             if champion {
-                colour = palette::mix(colour, palette::PINK, 0.6);
+                layers.push(disc(vp, s, pos, size * 1.06, PINK));
             }
-            if burning {
-                colour = palette::mix(colour, palette::CORAL, 0.55);
+            if status.burn_t > 0.0 {
+                layers.push(ring(vp, s, pos, radius * 1.2, palette::CORAL));
             }
-            if chilled {
-                colour = palette::mix(colour, palette::CYAN, 0.55);
-            }
-            if poisoned {
-                colour = palette::mix(colour, palette::GREEN, 0.45);
-            }
+            let index = used.entry(kind).or_insert(0);
+            let host = self.enemy_pool(kind).at(*index);
+            *index += 1;
+            layers.push(box_(host, pos, size, vp, s, ctx));
             if flash > 0.0 {
-                colour = palette::CREAM;
+                layers.push(disc(vp, s, pos, size * 0.5, CREAM));
             }
-            if is_boss(kind) {
-                layers.push(ring(
-                    vp,
-                    s,
-                    pos,
-                    radius * 1.28,
-                    palette::mix(palette::GOLD, palette::CORAL, 0.4),
-                ));
+            if status.freeze_t > 0.0 || status.stun_t > 0.0 {
+                layers.push(ring(vp, s, pos, radius * 1.25, palette::CYAN));
+            } else if status.poison_t > 0.0 {
+                layers.push(ring(vp, s, pos, radius * 1.15, palette::GREEN));
             }
-            layers.push(disc(vp, s, pos, radius * 2.0, colour));
-            layers.push(disc(
-                vp,
-                s,
-                pos + Vec2::new(0.0, -radius * 0.25),
-                radius * 0.62,
-                palette::CREAM,
-            ));
-            layers.push(disc(
-                vp,
-                s,
-                pos + Vec2::new(0.0, -radius * 0.25),
-                radius * 0.26,
-                palette::INK,
-            ));
             if teleg > 0.0 {
-                let grow = 1.0 + 0.6 * (1.0 - (teleg / def(kind).telegraph).clamp(0.0, 1.0));
-                layers.push(ring(vp, s, pos, radius * grow, palette::CREAM));
+                let grow = 1.0 + 0.7 * (1.0 - (teleg / def(kind).telegraph).clamp(0.0, 1.0));
+                layers.push(ring(vp, s, pos, radius * grow, CREAM));
             }
         }
-        let _ = ctx;
     }
 
     fn bullet_layers(&self, world: &mut World, vp: [f32; 2], s: f32, layers: &mut Vec<View>) {
@@ -300,6 +352,54 @@ impl Rigs {
                 22.0,
                 palette::CREAM,
             ));
+        }
+        // The shrine: a gold plinth with the price on it, dark while it is out
+        // of reach and lit while you can afford it.
+        let coins = world.resource::<RunState>().coins;
+        let shrines: Vec<(Vec2, i32, bool)> = world
+            .query::<&Shrine>()
+            .iter(world)
+            .map(|shrine| {
+                (
+                    shrine.pos,
+                    shrine.price,
+                    coins >= shrine.price && shrine.cooldown <= 0.0,
+                )
+            })
+            .collect();
+        for (pos, price, ready) in shrines {
+            layers.push(disc(vp, s, pos, 54.0, palette::SKY_DEEP));
+            layers.push(disc(
+                vp,
+                s,
+                pos + Vec2::new(0.0, -10.0),
+                26.0,
+                if ready {
+                    palette::GOLD
+                } else {
+                    palette::mix(palette::GOLD, palette::INK, 0.5)
+                },
+            ));
+            layers.push(
+                RBox(
+                    rect(
+                        vp,
+                        s,
+                        [0.0; 4],
+                        [pos.x - 46.0, pos.y + 18.0, pos.x + 46.0, pos.y + 40.0],
+                    )
+                    .align_items(repose_core::prelude::AlignItems::CENTER)
+                    .justify_content(repose_core::JustifyContent::CENTER)
+                    .hit_passthrough(),
+                )
+                .child(label(
+                    Modifier::new(),
+                    &format!("{} COINS", price),
+                    14.0,
+                    palette::CREAM,
+                    s,
+                )),
+            );
         }
         let mut q = world.query::<&Drop>();
         let seen: Vec<(Vec2, Pickup)> = q.iter(world).map(|d| (d.pos, d.pickup)).collect();
@@ -579,21 +679,6 @@ fn ring(vp: [f32; 2], s: f32, at: Vec2, radius: f32, colour: Color) -> View {
         .border(Dp(4.0 * s), colour, Dp(100.0 * s)),
     )
     .child(Spacer())
-}
-
-fn enemy_colour(kind: EnemyKind) -> Color {
-    match kind {
-        EnemyKind::Grunt => palette::CREAM,
-        EnemyKind::Boar => palette::CORAL,
-        EnemyKind::Shaman => palette::GREEN,
-        EnemyKind::Cactus => palette::GOLD,
-        EnemyKind::Flower => palette::PINK,
-        EnemyKind::Giant => palette::SKY_DEEP,
-        EnemyKind::EliteArcher => palette::mix(palette::CORAL, palette::PINK, 0.5),
-        EnemyKind::Kiln | EnemyKind::Spire | EnemyKind::King => {
-            palette::mix(palette::GOLD, palette::CORAL, 0.5)
-        }
-    }
 }
 
 fn tier_colour(tier: Tier) -> Color {
