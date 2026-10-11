@@ -71,9 +71,33 @@ The source game's model, unchanged:
   essence. Archetypes are deliberately spread: a 1-heart/9-armor bulwark, a
   9-heart/1-armor berserker, a 3-heart/deep-pool caster, a high-crit roller.
 
+## The one pool
+
+Essence is the entire economy, and it has exactly two mouths.
+
+- **It fires your weapons.** One to a dozen per shot, and it never regenerates
+  on its own.
+- **It buys everything else.** Blessing cards cost 45–110. The shrine sells
+  essence capacity, hearts, armor, and a mid-run blessing for 30–80 a head,
+  deepening with the floor.
+
+The only faucet is a corpse. What a room pays out is what you have to split
+between shooting and building, so a run is a live allocation decision made
+every time a card goes up or a shrine appears in the corner. Spend nothing and
+you cannot clear the floor; spend everything and you end the run with a full
+pool and no build.
+
+**Whatever is still in the pool when the run ends is what you bank.** That is
+the pressure in the other direction, and the reason a blessing is never free.
+
+Everything else about the presentation follows from this: the HUD shows the
+pool count and its ceiling on one track, the cards carry their prices, a card
+you cannot afford is dimmed and silent, and the refusal has its own sound. A
+choice you are allowed to make for free is not a choice.
+
 ## Weapons
 
-One table in `sim/weapons.rs`, one row per gun. A row is not a match arm, so
+One table in `sim/weapons.rs`, one row per gun, every shot paid for out of the one pool. A row is not a match arm, so
 the hundred-and-twenty-first gun is data rather than a new code path. Each row
 carries the numbers a player checks — damage, energy cost, an inaccuracy cone
 in whole degrees, crit chance — plus its **category**, its **rarity**, its

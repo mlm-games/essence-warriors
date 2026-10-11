@@ -39,7 +39,7 @@ pub fn compose(ui: &SharedUi, s: f32, vp: [f32; 2], sink: &Sink) -> View {
     .gap(Dp(10.0 * s))
     .align_items(AlignItems::START))
     .child(vec![
-        chip_view("COINS", &ui.coins.to_string(), GOLD, s),
+        chip_view("ESSENCE", &ui.essence_held.to_string(), GOLD, s),
         room_chip(ui, s),
     ]);
     let cluster = Row(rect(
@@ -144,11 +144,11 @@ fn pip(vp: [f32; 2], s: f32, x: f32, y: f32, size: f32, fill: Color) -> View {
     .child(Spacer())
 }
 
-/// Energy as a diamond track under the bars: the ammunition, and the thing
-/// that runs out.
+/// Essence as a track under the bars: the ammunition, the currency, and the
+/// thing that runs out. One bar for both, because it is one pool.
 fn energy(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
     let y = TOP + 40.0;
-    let frac = ui.energy.clamp(0.0, 1.0);
+    let frac = ui.essence.clamp(0.0, 1.0);
     let filled = BAR_W * frac;
     let track = RBox(
         rect(vp, s, [0.0; 4], [20.0, y, 20.0 + BAR_W, y + BAR_H])
@@ -171,7 +171,7 @@ fn energy(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
     .child(Spacer());
     let readout = label(
         Modifier::new(),
-        &format!("{}", ui.energy_max.round() as i32),
+        &format!("{}/{}", ui.essence_held, ui.essence_max.round() as i32),
         12.0,
         CREAM,
         s,

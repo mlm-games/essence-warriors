@@ -88,10 +88,10 @@ pub struct RunState {
     pub remaining: u32,
     /// The room's boss is dead: the gate is open.
     pub boss_down: bool,
-    /// Essence and coins are both currencies; essence leaves with the run,
-    /// coins are spent inside it.
+    /// Essence is the whole economy. One pool, two mouths: it fires your
+    /// weapons and it pays for the buffs and the shrine. Enemies drop it, and
+    /// what is still in the pool when the run ends is what you bank.
     pub essence: i32,
-    pub coins: i32,
     pub best: u32,
     /// The run that just ended set a new best room.
     pub record: bool,
@@ -105,6 +105,9 @@ pub struct RunState {
     pub used: [u32; super::weapons::COUNT],
     /// The three buffs on offer while `Phase::Choosing`.
     pub offer: [Option<BuffId>; BUFF_CHOICES],
+    /// The price of the card you just could not afford, and how long it shows.
+    pub offer_note: Option<i32>,
+    pub offer_note_t: f32,
     /// How many buff rooms this run has already paid out.
     pub buffs_taken: u32,
 }
@@ -123,7 +126,6 @@ impl Default for RunState {
             remaining: 0,
             boss_down: false,
             essence: 0,
-            coins: 0,
             best: 0,
             revives_left: MAX_REVIVES,
             transition: false,
@@ -133,6 +135,8 @@ impl Default for RunState {
             character: CharacterId::Volt,
             used: [0; super::weapons::COUNT],
             offer: [None; BUFF_CHOICES],
+            offer_note: None,
+            offer_note_t: 0.0,
             buffs_taken: 0,
         }
     }
@@ -191,10 +195,13 @@ pub struct Player {
     /// The two guns, and which one is in hand.
     pub weapons: [WeaponSlot; 2],
     pub active: usize,
-    /// Energy is ammunition. It never comes back on its own: every point comes
-    /// from a chest, an orb or a boss, which is what makes each room a
-    /// spending decision.
-    pub energy: f32,
+    /// Essence is ammunition and it is currency. It never comes back on its
+    /// own: every point comes from a corpse, a chest or a shrine, which is
+    /// what makes each room a spending decision rather than a button held
+    /// down. The same pool pays for buffs, so firing and building compete.
+    pub essence: f32,
+    /// Extra capacity bought from shrines, on top of the character's pool.
+    pub essence_bonus: f32,
     pub fire_cd: f32,
     pub crit: f32,
     pub melee: f32,
@@ -234,7 +241,8 @@ impl Player {
                 WeaponSlot::new(WeaponId::Magpin),
             ],
             active: 0,
-            energy: def.energy as f32,
+            essence: def.essence as f32,
+            essence_bonus: 0.0,
             fire_cd: 0.0,
             crit: def.crit as f32 / 100.0,
             melee: def.melee as f32,
@@ -258,17 +266,17 @@ impl Player {
         1 - self.active
     }
 
-    /// The energy ceiling: the character's own pool, plus every blessing that
-    /// deepens it. There is no regen on top of this unless the Ember buff says
-    /// so.
-    pub fn energy_max(&self) -> f32 {
+    /// The essence ceiling: the character's own pool, every blessing that
+    /// deepens it, and everything bought at a shrine. There is no regen on top
+    /// of this unless the Ember buff says so.
+    pub fn essence_max(&self) -> f32 {
         let mana = self
             .buffs
             .iter()
             .flatten()
             .filter(|buff| **buff == BuffId::ManaMight)
             .count() as f32;
-        super::heroes::def(self.character).energy as f32 + mana * 60.0
+        super::heroes::def(self.character).essence as f32 + mana * 60.0 + self.essence_bonus
     }
 
     pub fn has(&self, buff: BuffId) -> bool {
@@ -398,12 +406,9 @@ impl Bullet {
 /// What a pickup on the floor pays out.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pickup {
-    /// Coins, the in-run currency.
-    Coin {
-        amount: i32,
-    },
-    /// Energy, the ammunition. The only source of it.
-    Energy {
+    /// Essence. One pool, one drop: it is the ammunition and it is the
+    /// currency, so nothing on the floor needs a second label.
+    Essence {
         amount: i32,
     },
     Weapon(WeaponSlot),
@@ -411,7 +416,7 @@ pub enum Pickup {
     /// A health or armor potion, drunk on contact.
     Potion {
         healing: i32,
-        energy: i32,
+        essence: i32,
     },
 }
 
@@ -430,22 +435,60 @@ pub struct Chest {
     pub opened: bool,
 }
 
-/// The coin shrine: the in-run sink. Coins buy energy, and the price climbs
-/// with depth so a shrine met early is a bargain and one met deep is not.
+/// The shrine: the second mouth. Essence spent here buys what a gun cannot —
+/// capacity, hearts, armor. The same pool fires your weapons, so every visit
+/// is the whole economy in one decision.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Shrine {
     pub pos: Vec2,
-    /// How many coins the next purchase costs.
-    pub price: i32,
-    /// Seconds between purchases, so standing on it is not a faucet.
+    /// What it is offering, and how much essence that costs.
+    pub offer: ShrineOffer,
+    /// Essence already paid into it; three payments take the offer.
+    pub paid: i32,
+    /// Seconds between payments, so standing on it is not a faucet.
     pub cooldown: f32,
 }
 
-impl Shrine {
-    /// The price curve: fifteen coins at the start of a stage, rising as the
-    /// floor goes on.
-    pub fn price_for(stage: u32, floor: u32) -> i32 {
-        15 + (stage as i32 - 1) * 20 + (floor as i32 - 1) * 5
+/// What a shrine will trade essence for. The three that matter are the ones
+/// that make you choose between shooting and being harder to kill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShrineOffer {
+    /// More capacity to hold essence. Pays for itself the deeper the run goes.
+    Pool,
+    /// A heart, on top of what the character started with.
+    Heart,
+    /// Armor, which is the buffer that makes a mistake survivable.
+    Armor,
+    /// The one thing you cannot buy anywhere: a buff, mid-run.
+    Blessing,
+}
+
+impl ShrineOffer {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pool => "+30 ESSENCE",
+            Self::Heart => "+1 HEART",
+            Self::Armor => "+2 ARMOR",
+            Self::Blessing => "A BLESSING",
+        }
+    }
+
+    pub fn blurb(self) -> &'static str {
+        match self {
+            Self::Pool => "Hold more, fire longer, bank more.",
+            Self::Heart => "One more mistake before the run ends.",
+            Self::Armor => "A buffer that comes back on its own.",
+            Self::Blessing => "One of the three, chosen at random.",
+        }
+    }
+
+    pub fn cost(floor: u32) -> i32 {
+        match floor % 4 {
+            0 => 30,
+            1 => 45,
+            2 => 60,
+            _ => 80,
+        }
     }
 }
 
@@ -621,10 +664,12 @@ pub enum SfxCue {
     Buff,
     Chest,
     Door,
+    /// The refusal: a price you cannot pay.
+    Denied,
 }
 
 impl SfxCue {
-    pub const ALL: [SfxCue; 14] = [
+    pub const ALL: [SfxCue; 15] = [
         SfxCue::Shoot,
         SfxCue::Hit,
         SfxCue::Hurt,
@@ -639,6 +684,7 @@ impl SfxCue {
         SfxCue::Buff,
         SfxCue::Chest,
         SfxCue::Door,
+        SfxCue::Denied,
     ];
 }
 
@@ -660,7 +706,6 @@ pub fn start_run(world: &mut World) {
         run.kills = 0;
         run.boss_down = false;
         run.essence = 0;
-        run.coins = 0;
         run.record = false;
         run.revives_left = MAX_REVIVES;
         run.revive_pending = false;
@@ -737,7 +782,10 @@ fn build_room(world: &mut World, floor: u32) {
 /// The run ends: bank the essence, then show the interstitial.
 pub fn end_run(world: &mut World) {
     let run = world.resource::<RunState>();
-    let gained = run.essence as i64;
+    // What is still in the pool when the run ends is what you bank. Essence you
+    // spent on guns and blessings is gone, so a run that spent everything ends
+    // with nothing except the floor it reached.
+    let gained = run.essence.max(0) as i64;
     let floor = run.floor;
     let loop_ = run.loop_;
     let character = run.character;
@@ -872,14 +920,28 @@ pub fn apply_intents(world: &mut World) {
     let transitioning = world.resource::<Transition>().running();
     if phase == Phase::Choosing
         && let Some(index) = intents.take_buff
-        && let Some(buff) = world.resource::<RunState>().offer[index as usize]
     {
-        super::buffs::apply(world, buff);
-        let mut run = world.resource_mut::<RunState>();
-        run.phase = Phase::Playing;
-        run.offer = [None; BUFF_CHOICES];
-        run.buffs_taken += 1;
-        queue_sfx(world, SfxCue::Buff);
+        let card = world.resource::<RunState>().offer[index as usize];
+        if let Some(buff) = card {
+            let price = super::buffs::price(buff);
+            let afforded = world.resource::<RunState>().essence >= price;
+            // The second mouth. A card you cannot pay for stays on the table,
+            // because a blessing you can take for free is not a decision.
+            if !afforded {
+                queue_sfx(world, SfxCue::Denied);
+                let mut run = world.resource_mut::<RunState>();
+                run.offer_note = Some(price);
+                run.offer_note_t = 1.6;
+            } else {
+                world.resource_mut::<RunState>().essence -= price;
+                super::buffs::apply(world, buff);
+                let mut run = world.resource_mut::<RunState>();
+                run.phase = Phase::Playing;
+                run.offer = [None; BUFF_CHOICES];
+                run.buffs_taken += 1;
+                queue_sfx(world, SfxCue::Buff);
+            }
+        }
     }
     if phase == Phase::Menu {
         super::progression::apply(world, &intents);

@@ -794,11 +794,9 @@ pub fn deaths(world: &mut World) {
                 SfxCue::Hit
             },
         );
-        let coins = (spec.essence as f32 * gold_mult * if champion { 2.0 } else { 1.0 }) as i32;
+        let dropped = (spec.essence as f32 * gold_mult * if champion { 2.0 } else { 1.0 }) as i32;
         {
             let mut run = world.resource_mut::<RunState>();
-            run.coins += coins;
-            run.essence += 1;
             if is_boss(kind) {
                 run.boss_down = true;
             } else {
@@ -811,22 +809,24 @@ pub fn deaths(world: &mut World) {
         if energy > 0.0 {
             let mut q = world.query::<&mut Player>();
             if let Some(mut player) = q.iter_mut(world).next() {
-                player.energy = (player.energy + energy).min(player.energy_max());
+                player.essence = (player.essence + energy).min(player.essence_max());
             }
         }
         // Enemies drop coins, and a small chance of an orb. Energy is the
         // scarce thing, so it comes mostly from chests.
+        // A corpse is the only faucet. The essence it drops is the only way
+        // the pool ever grows, so the pool and the drop cannot both count it.
         world.spawn(super::state::Drop {
             pos: at,
             bob: at.x * 0.01,
-            pickup: super::state::Pickup::Coin { amount: coins },
+            pickup: super::state::Pickup::Essence { amount: dropped },
         });
         let orb_chance = if is_boss(kind) { 1.0 } else { 0.12 };
         if rng.randf() < orb_chance {
             world.spawn(super::state::Drop {
                 pos: at + Vec2::new(14.0, 0.0),
                 bob: 0.0,
-                pickup: super::state::Pickup::Energy { amount: 8 },
+                pickup: super::state::Pickup::Essence { amount: 8 },
             });
         }
         if kind == EnemyKind::Shaman {
@@ -847,6 +847,6 @@ pub fn deaths(world: &mut World) {
         world
             .resource_mut::<Pops>()
             .list
-            .push((at, POP_LIFE, coins));
+            .push((at, POP_LIFE, dropped));
     }
 }

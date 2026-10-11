@@ -4,7 +4,7 @@
 
 use bevy_ecs::prelude::*;
 
-use super::state::{BUFF_SLOTS, Player, SfxCue, queue_sfx};
+use super::state::{BUFF_SLOTS, Player, RunState, SfxCue, queue_sfx};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -145,7 +145,7 @@ pub fn apply(world: &mut World, id: BuffId) {
                     player.max_armor += 2;
                     player.armor += 2;
                 }
-                BuffId::ManaMight => player.energy += 60.0,
+                BuffId::ManaMight => player.essence += 60.0,
                 _ => {}
             }
             true
@@ -158,6 +158,38 @@ pub fn apply(world: &mut World, id: BuffId) {
 
 /// The three on offer, drawn without repeats from what the run is not already
 /// carrying, so an offer is never three of the same idea.
+/// What a buff costs. The whole point of one pool is that this number competes
+/// with the guns: the dearest buff is most of a full magazine of a good rifle,
+/// and the player has to want it more than they want to shoot.
+pub fn price(id: BuffId) -> i32 {
+    match id {
+        BuffId::Vitality | BuffId::Ironclad | BuffId::ManaMight => 70,
+        BuffId::Keen | BuffId::PiercingCrit | BuffId::Swiftfoot | BuffId::Rapid => 45,
+        BuffId::Scorch | BuffId::Frost | BuffId::Venom | BuffId::Barrel | BuffId::Drill => 55,
+        BuffId::Might | BuffId::Cooldown | BuffId::Resilience | BuffId::Ward => 85,
+        BuffId::Vengeance | BuffId::Cascade | BuffId::Ember => 110,
+    }
+}
+
+/// Take a random buff the player does not already hold, paying for it. This is
+/// the shrine's Blessing offer, and the only way to get an eighth slot.
+pub fn offer_one(world: &mut World) {
+    let held: Vec<BuffId> = world
+        .query::<&Player>()
+        .iter(world)
+        .next()
+        .map(|player| player.buffs.iter().flatten().copied().collect())
+        .unwrap_or_default();
+    let pool: Vec<BuffId> = ALL.into_iter().filter(|id| !held.contains(id)).collect();
+    if pool.is_empty() {
+        return;
+    }
+    let seed = world.resource::<RunState>().kills as u64 ^ 0x0FFE12;
+    let mut rng = super::rng::Rng::new(seed);
+    let id = pool[(rng.randf() * pool.len() as f32) as usize % pool.len()];
+    apply(world, id);
+}
+
 pub fn offer(world: &mut World, seed: u64) -> [Option<BuffId>; 3] {
     let held: Vec<BuffId> = world
         .query::<&Player>()

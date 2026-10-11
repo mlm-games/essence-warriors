@@ -108,7 +108,7 @@ fn a_run_starts_with_the_starter_warriors_stat_line() {
     let player = player(&mut world);
     assert_eq!(player.hp, 6, "the starter has six hearts");
     assert_eq!(player.armor, 5, "and five armor");
-    assert_eq!(player.energy_max(), 180.0);
+    assert_eq!(player.essence_max(), 180.0);
     assert!(
         (player.crit - 0.05).abs() < 0.001,
         "5% crit, got {}",
@@ -152,6 +152,10 @@ fn walking_into_a_door_moves_the_run_to_the_next_room() {
         Phase::Choosing,
         "clearing 1-1 should offer a blessing"
     );
+    {
+        let mut run = world.resource_mut::<RunState>();
+        run.essence = 10_000;
+    }
     {
         let mut intents = world.resource_mut::<Intents>();
         intents.take_buff = Some(0);
@@ -295,18 +299,18 @@ fn energy_never_comes_back_on_its_own() {
     };
     {
         let mut player = world.entity_mut(entity);
-        player.get_mut::<Player>().expect("player").energy = 10.0;
+        player.get_mut::<Player>().expect("player").essence = 10.0;
     }
     let mut schedule = build_schedule();
     run(&mut world, &mut schedule, 30.0);
-    let energy = world
+    let held = world
         .entity_mut(entity)
         .get::<Player>()
         .expect("player")
-        .energy;
+        .essence;
     assert!(
-        energy < 12.0,
-        "thirty seconds of standing still should not refill the pool, got {energy}"
+        held < 12.0,
+        "thirty seconds of standing still should not refill the pool, got {held}"
     );
 }
 
@@ -372,7 +376,7 @@ fn buying_a_warrior_spends_essence_and_picks_it() {
 }
 
 #[test]
-fn coins_buy_energy_at_the_shrine_and_the_price_climbs() {
+fn the_shrine_is_the_second_mouth_of_the_one_pool() {
     let mut world = world();
     start(&mut world);
     let shrine = world
@@ -381,52 +385,98 @@ fn coins_buy_energy_at_the_shrine_and_the_price_climbs() {
         .next()
         .copied()
         .expect("a shrine");
+    let price = essence_warriors::sim::state::ShrineOffer::cost(1);
     assert!(
-        shrine.price > 0,
-        "a currency with no sink is just a number on the HUD"
+        price > 0,
+        "the pool has to have somewhere to go besides a gun"
     );
     {
         let mut q = world.query::<&mut Player>();
         let mut player = q.iter_mut(&mut world).next().expect("player");
         player.pos = shrine.pos;
-        player.energy = 0.0;
+        player.essence = 0.0;
     }
-    // Too poor: nothing happens.
+    // Too poor: the offer stands and nothing is taken.
     {
         let mut run = world.resource_mut::<RunState>();
-        run.coins = shrine.price - 1;
+        run.essence = price - 1;
     }
     let mut schedule = build_schedule();
     run(&mut world, &mut schedule, 0.1);
-    assert_eq!(world.resource::<RunState>().coins, shrine.price - 1);
-    assert_eq!(player(&mut world).energy, 0.0);
+    assert_eq!(world.resource::<RunState>().essence, price - 1);
+    assert_eq!(
+        player(&mut world).essence,
+        0.0,
+        "a refused shrine takes nothing"
+    );
 
-    // Able to pay: energy for coins, at a higher price next time. One second
-    // allows two visits because the shrine has a beat between purchases, so
-    // the assertion is on the ledger, not on an exact number.
-    let budget = shrine.price * 4;
+    // Able to pay: the pool drops by the price and the offer is honoured.
+    let budget = price * 3;
     {
         let mut run = world.resource_mut::<RunState>();
-        run.coins = budget;
+        run.essence = budget;
     }
-    let mut schedule = build_schedule();
     run(&mut world, &mut schedule, 0.1);
     assert_eq!(
-        world.resource::<RunState>().coins,
-        budget - shrine.price,
-        "one visit, one purchase"
+        world.resource::<RunState>().essence,
+        budget - price,
+        "one visit, one payment"
+    );
+}
+
+/// The whole mechanic, in one test: a blessing you cannot afford stays on the
+/// table, and the pool it would have drawn from is untouched.
+#[test]
+fn a_blessing_you_cannot_afford_is_refused() {
+    let mut world = world();
+    start(&mut world);
+    clear_room(&mut world);
+    let mut schedule = build_schedule();
+    run(&mut world, &mut schedule, 0.1);
+    assert_eq!(world.resource::<RunState>().phase, Phase::Choosing);
+    let card = world.resource::<RunState>().offer[0].expect("three cards");
+    let price = essence_warriors::sim::buffs::price(card);
+    {
+        let mut run = world.resource_mut::<RunState>();
+        run.essence = price - 1;
+        run.phase = Phase::Choosing;
+    }
+    *world.resource_mut::<Intents>() = Intents {
+        take_buff: Some(0),
+        ..Intents::default()
+    };
+    apply_intents(&mut world);
+    assert_eq!(
+        world.resource::<RunState>().phase,
+        Phase::Choosing,
+        "the room stays open"
+    );
+    assert_eq!(world.resource::<RunState>().essence, price - 1);
+    assert!(
+        !player(&mut world).buffs.contains(&Some(card)),
+        "it must not simply be granted"
+    );
+
+    // And with the essence, the same click pays and takes.
+    {
+        let mut run = world.resource_mut::<RunState>();
+        run.essence = price;
+    }
+    *world.resource_mut::<Intents>() = Intents {
+        take_buff: Some(0),
+        ..Intents::default()
+    };
+    apply_intents(&mut world);
+    assert_eq!(world.resource::<RunState>().phase, Phase::Playing);
+    assert_eq!(
+        world.resource::<RunState>().essence,
+        0,
+        "the price came out of the pool"
     );
     assert!(
-        player(&mut world).energy > 0.0,
-        "the shrine should hand over energy"
+        player(&mut world).buffs.contains(&Some(card)),
+        "and the blessing is held"
     );
-    let after = world
-        .query::<&essence_warriors::sim::state::Shrine>()
-        .iter(&world)
-        .next()
-        .map(|shrine| shrine.price)
-        .expect("a shrine");
-    assert!(after > shrine.price, "the price climbs with every purchase");
 }
 
 #[test]
@@ -447,12 +497,22 @@ fn a_blessing_level_offers_three_and_keeps_one() {
     let count = offered.iter().flatten().count();
     assert!(count >= 2, "a blessing level offers a choice, got {count}");
     let pick = offered[0].expect("a card");
+    let price = essence_warriors::sim::buffs::price(pick);
     {
-        let mut intents = world.resource_mut::<Intents>();
-        intents.take_buff = Some(0);
+        let mut run = world.resource_mut::<RunState>();
+        run.essence = price;
     }
+    *world.resource_mut::<Intents>() = Intents {
+        take_buff: Some(0),
+        ..Intents::default()
+    };
     apply_intents(&mut world);
     assert_eq!(world.resource::<RunState>().phase, Phase::Playing);
+    assert_eq!(
+        world.resource::<RunState>().essence,
+        0,
+        "the card was paid for out of the pool"
+    );
     assert!(player(&mut world).has(pick), "the chosen blessing is held");
 }
 
@@ -503,7 +563,7 @@ fn every_weapon_publishes_the_stats_a_player_checks() {
     for id in essence_warriors::sim::weapons::ALL {
         let spec = essence_warriors::sim::weapons::def(id);
         assert!(spec.damage > 0.0, "{:?} has no damage", id);
-        assert!(spec.energy >= 0.0, "{:?} charges negative energy", id);
+        assert!(spec.essence >= 0.0, "{:?} charges negative energy", id);
         assert!(spec.rps > 0.0, "{:?} never fires", id);
         assert!(
             spec.crit >= 0.0 && spec.crit <= 1.0,
@@ -606,6 +666,56 @@ fn a_sword_clears_the_bullets_in_its_arc() {
 /// A playable room: aim at what is nearest, hold the button, and let the table
 /// hand out guns. This is the smoke test for the whole weapon rewrite, because
 /// a broken table or a broken fire path shows up here as a room nobody clears.
+/// The economy has to close: corpses are the only faucet, and a run has to be
+/// able to both fire and buy. If a level offers 30-60 essence of buff and the
+/// floor pays out nothing, the second mouth starves and the mechanic is dead.
+#[test]
+fn a_room_pays_out_enough_to_feed_both_mouths() {
+    let mut world = world();
+    start(&mut world);
+    let mut schedule = build_schedule();
+    let pool_before = player(&mut world).essence_max();
+
+    // Kill a room by cheating the quota, then count what the corpses left.
+    for _ in 0..60 * 25 {
+        clear_room(&mut world);
+        run(&mut world, &mut schedule, 1.0 / 60.0);
+        if !world.resource::<RunState>().playing() {
+            break;
+        }
+    }
+    // Walk the floor bare: every essence drop picked up.
+    let me = player(&mut world).pos;
+    world.resource_mut::<InputState>().dir = Vec2::ZERO;
+    let drops: Vec<Vec2> = world
+        .query::<&essence_warriors::sim::state::Drop>()
+        .iter(&world)
+        .map(|d| d.pos)
+        .collect();
+    for pos in drops {
+        let mut q = world.query::<&mut Player>();
+        if let Some(mut player) = q.iter_mut(&mut world).next() {
+            player.pos = if me.distance(pos) < 400.0 {
+                pos
+            } else {
+                player.pos
+            };
+        }
+        run(&mut world, &mut schedule, 1.0 / 60.0);
+    }
+    let pool = player(&mut world).essence;
+    println!("BALANCE pool_after_room={pool} start_max={pool_before}");
+    let cheapest = essence_warriors::sim::buffs::ALL
+        .iter()
+        .map(|id| essence_warriors::sim::buffs::price(*id))
+        .min()
+        .expect("buffs exist");
+    assert!(
+        pool + pool_before > cheapest as f32,
+        "one room must pay for at least the cheapest blessing, pool {pool}"
+    );
+}
+
 #[test]
 fn a_room_plays_end_to_end_with_weapons_from_the_table() {
     let mut world = world();

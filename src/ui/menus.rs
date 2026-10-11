@@ -99,7 +99,7 @@ pub fn compose_warriors(ui: &SharedUi, s: f32, vp: [f32; 2], sink: &Sink) -> Vie
                         Modifier::new(),
                         &format!(
                             "{} HP  {} ARM  {} NRG  {}% CRIT",
-                            card.hp, card.armor, card.energy, card.crit
+                            card.hp, card.armor, card.essence, card.crit
                         ),
                         12.0,
                         mix(INK, CREAM, 0.2),
@@ -192,34 +192,49 @@ pub fn compose_armory(ui: &SharedUi, s: f32, vp: [f32; 2], sink: &Sink) -> View 
 }
 
 /// One blessing card. The same card in the room and in the offer.
+/// A blessing card. It is a purchase, so it carries its price, and a card you
+/// cannot afford is dimmed and silent: the second mouth of the pool is the
+/// whole point, and a choice you are allowed to make for free is not one.
 pub fn buff_card(
-    _ui: &SharedUi,
+    ui: &SharedUi,
     s: f32,
     _vp: [f32; 2],
     name: &'static str,
     blurb: &'static str,
+    cost: i32,
     index: u8,
     sink: &Sink,
 ) -> View {
+    let held = ui.essence_held;
+    let affordable = held >= cost;
     RBox(
         Modifier::new()
-            .size(Dp(220.0 * s), Dp(130.0 * s))
-            .background(GREEN)
+            .size(Dp(224.0 * s), Dp(142.0 * s))
+            .background(if affordable {
+                GREEN
+            } else {
+                mix(GREEN, CREAM, 0.55)
+            })
             .border(Dp(3.0 * s), INK, Dp(16.0 * s))
             .on_click({
                 let sink = sink.clone();
-                move || sink.lock().unwrap().push(UiAction::TakeBuff(index))
+                move || {
+                    if affordable {
+                        sink.lock().unwrap().push(UiAction::TakeBuff(index))
+                    }
+                }
             }),
     )
     .child(
         Column(
             Modifier::new()
-                .gap(Dp(6.0 * s))
+                .gap(Dp(5.0 * s))
                 .align_items(AlignItems::CENTER),
         )
         .child((
-            label_plain(Modifier::new(), name, 24.0, INK, s),
-            wrapped(blurb, 14.0, s),
+            label_plain(Modifier::new(), name, 23.0, INK, s),
+            wrapped(blurb, 13.0, s),
+            label_plain(Modifier::new(), &format!("{} ESSENCE", cost), 17.0, INK, s),
         )),
     )
 }
@@ -273,7 +288,7 @@ pub fn compose_pause(ui: &SharedUi, s: f32, vp: [f32; 2], sink: &Sink) -> View {
     .child((
         centered("PAUSED", 42.0, s),
         chip_row("ROOM", &format!("{}-{}", ui.stage, ui.floor), GOLD, s),
-        chip_row("COINS", &ui.coins.to_string(), CREAM, s),
+        chip_row("ESSENCE", &ui.essence_held.to_string(), CREAM, s),
         button("RESUME", GREEN, 24.0, s, UiAction::Pause, sink, false),
         button("MENU", CORAL, 17.0, s, UiAction::Menu, sink, false),
     ));

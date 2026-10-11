@@ -255,14 +255,14 @@ pub fn open_chest(world: &mut World, at: Vec2, rng: &mut Rng) {
             .unwrap_or(WeaponId::Magpin);
         spawn(world, at, Pickup::Weapon(weapons::roll(rng, held)));
     } else {
-        let coins = 2 + (rng.randf() * 3.0) as i32;
-        spawn(world, at, Pickup::Coin { amount: coins });
+        let purse = 2 + (rng.randf() * 3.0) as i32;
+        spawn(world, at, Pickup::Essence { amount: purse });
         let orbs = 2 + (rng.randf() * 2.0) as i32;
         for orb in 0..orbs {
             spawn(
                 world,
                 at + Vec2::new(-20.0 + orb as f32 * 22.0, 18.0),
-                Pickup::Energy { amount: 8 },
+                Pickup::Essence { amount: 8 },
             );
         }
         if rng.randf() < 0.25 {
@@ -279,14 +279,21 @@ fn spawn(world: &mut World, at: Vec2, pickup: Pickup) {
     });
 }
 
-/// Stand the coin shrine in the corner of a room. It is the only thing coins
-/// buy, so it has to exist: a currency with no sink is a number on the HUD.
+/// Stand the shrine in the corner of a room. It is the second mouth of the one
+/// pool: what a gun cannot buy, bought with what a gun burns. A run meets three
+/// or four of them, and each one is a different trade.
 pub fn spawn_shrine(world: &mut World, at: Vec2) {
     let run = world.resource::<RunState>();
-    let price = Shrine::price_for(run.stage, run.floor);
+    let offer = match (run.stage + run.floor + run.loop_) % 4 {
+        0 => super::state::ShrineOffer::Pool,
+        1 => super::state::ShrineOffer::Heart,
+        2 => super::state::ShrineOffer::Armor,
+        _ => super::state::ShrineOffer::Blessing,
+    };
     world.spawn(Shrine {
         pos: at,
-        price,
+        offer,
+        paid: 0,
         cooldown: 0.0,
     });
 }

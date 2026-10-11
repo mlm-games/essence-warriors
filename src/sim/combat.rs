@@ -697,33 +697,56 @@ pub fn pickups(world: &mut World) {
         queue_sfx(world, SfxCue::Chest);
     }
 
-    // The shrine: coins buy energy, and the price climbs with depth.
-    let shrines: Vec<(Entity, Vec2, i32, f32)> = world
+    // The shrine: the same essence your guns burn buys what guns cannot. Pay
+    // the price and the offer is yours; the pool does not care which mouth it
+    // left through, which is the whole point of there being one pool.
+    let shrines: Vec<(Entity, Vec2, super::state::ShrineOffer, i32, f32)> = world
         .query::<(Entity, &Shrine)>()
         .iter(world)
-        .map(|(entity, shrine)| (entity, shrine.pos, shrine.price, shrine.cooldown))
+        .map(|(entity, shrine)| {
+            (
+                entity,
+                shrine.pos,
+                shrine.offer,
+                super::state::ShrineOffer::cost(world.resource::<RunState>().floor),
+                shrine.cooldown,
+            )
+        })
         .collect();
-    for (entity, at, price, cooldown) in shrines {
+    for (entity, at, offer, price, cooldown) in shrines {
         if cooldown > 0.0 || at.distance(ppos) > 46.0 {
             continue;
         }
-        let coins = world.resource::<RunState>().coins;
-        if coins < price {
+        if world.resource::<RunState>().essence < price {
             continue;
         }
-        world.resource_mut::<RunState>().coins = coins - price;
+        world.resource_mut::<RunState>().essence -= price;
         {
             let mut q = world.query::<&mut Player>();
             if let Some(mut player) = q.iter_mut(world).next() {
-                player.energy = (player.energy + 60.0).min(player.energy_max());
+                match offer {
+                    super::state::ShrineOffer::Pool => {
+                        player.essence_bonus += 30.0;
+                        player.essence = (player.essence + 30.0).min(player.essence_max());
+                    }
+                    super::state::ShrineOffer::Heart => {
+                        player.max_hp += 1;
+                        player.hp += 1;
+                    }
+                    super::state::ShrineOffer::Armor => {
+                        player.max_armor += 2;
+                        player.armor += 2;
+                    }
+                    super::state::ShrineOffer::Blessing => {
+                        super::buffs::offer_one(world);
+                    }
+                }
             }
         }
         if let Ok(mut entity_ref) = world.get_entity_mut(entity)
             && let Some(mut shrine) = entity_ref.get_mut::<Shrine>()
         {
-            // The next purchase is dearer, and there is a beat between them.
-            shrine.price = shrine.price + (shrine.price / 4).max(1);
-            shrine.cooldown = 0.6;
+            shrine.cooldown = 0.8;
         }
         world
             .resource_mut::<Pops>()
@@ -753,19 +776,18 @@ pub fn pickups(world: &mut World) {
     for (entity, at, pickup) in near {
         world.entity_mut(entity).despawn();
         match pickup {
-            Pickup::Coin { amount } => {
-                world.resource_mut::<RunState>().coins += amount;
+            // One pool. What is on the floor and what is in your hands are the
+            // same resource, so there is only one thing a pickup can do.
+            Pickup::Essence { amount } => {
+                let mut q = world.query::<&mut Player>();
+                if let Some(mut player) = q.iter_mut(world).next() {
+                    let room = player.essence_max();
+                    player.essence = (player.essence + amount as f32).min(room);
+                }
                 world
                     .resource_mut::<Pops>()
                     .list
                     .push((at, super::state::POP_LIFE * 0.5, amount));
-                queue_sfx(world, SfxCue::Pickup);
-            }
-            Pickup::Energy { amount } => {
-                let mut q = world.query::<&mut Player>();
-                if let Some(mut player) = q.iter_mut(world).next() {
-                    player.energy = (player.energy + amount as f32).min(player.energy_max());
-                }
                 queue_sfx(world, SfxCue::Pickup);
             }
             Pickup::Weapon(slot) => {
@@ -778,11 +800,11 @@ pub fn pickups(world: &mut World) {
                     queue_sfx(world, SfxCue::Pickup);
                 }
             }
-            Pickup::Potion { healing, energy } => {
+            Pickup::Potion { healing, essence } => {
                 let mut q = world.query::<&mut Player>();
                 if let Some(mut player) = q.iter_mut(world).next() {
                     player.hp = (player.hp + healing).min(player.max_hp);
-                    player.energy = (player.energy + energy as f32).min(player.energy_max());
+                    player.essence = (player.essence + essence as f32).min(player.essence_max());
                     queue_sfx(world, SfxCue::Pickup);
                 }
             }

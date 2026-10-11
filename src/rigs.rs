@@ -481,21 +481,24 @@ impl Rigs {
                 palette::CREAM,
             ));
         }
-        // The shrine: a gold plinth with the price on it, dark while it is out
-        // of reach and lit while you can afford it.
-        let coins = world.resource::<RunState>().coins;
-        let shrines: Vec<(Vec2, i32, bool)> = world
+        // The shrine: a gold plinth with what it sells and what it costs,
+        // dark while it is out of reach and lit while you can afford it.
+        let pool = world.resource::<RunState>().essence;
+        let floor = world.resource::<RunState>().floor;
+        let shrines: Vec<(Vec2, crate::sim::state::ShrineOffer, i32, bool)> = world
             .query::<&Shrine>()
             .iter(world)
             .map(|shrine| {
+                let price = crate::sim::state::ShrineOffer::cost(floor);
                 (
                     shrine.pos,
-                    shrine.price,
-                    coins >= shrine.price && shrine.cooldown <= 0.0,
+                    shrine.offer,
+                    price,
+                    pool >= price && shrine.cooldown <= 0.0,
                 )
             })
             .collect();
-        for (pos, price, ready) in shrines {
+        for (pos, offer, price, ready) in shrines {
             layers.push(disc(vp, s, pos, 54.0, palette::SKY_DEEP));
             layers.push(disc(
                 vp,
@@ -522,8 +525,8 @@ impl Rigs {
                 )
                 .child(label(
                     Modifier::new(),
-                    &format!("{} COINS", price),
-                    14.0,
+                    &format!("{}  {}", price, offer.name()),
+                    12.0,
                     palette::CREAM,
                     s,
                 )),
@@ -533,11 +536,10 @@ impl Rigs {
         let seen: Vec<(Vec2, Pickup)> = q.iter(world).map(|d| (d.pos, d.pickup)).collect();
         for (index, (pos, pickup)) in seen.iter().enumerate() {
             match pickup {
-                Pickup::Coin { .. } => {
+                // Every drop of essence is the same coin rig. There is only
+                // one pool, so there is only one thing to pick up.
+                Pickup::Essence { .. } => {
                     layers.push(box_(self.coins.at(index), *pos, 34.0, vp, s, ctx));
-                }
-                Pickup::Energy { .. } => {
-                    layers.push(disc(vp, s, *pos, 22.0, palette::CYAN));
                 }
                 Pickup::Heart => {
                     layers.push(disc(vp, s, *pos, 30.0, palette::CORAL));

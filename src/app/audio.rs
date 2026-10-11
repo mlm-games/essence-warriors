@@ -28,6 +28,7 @@ impl SfxCue {
             Self::Buff => "buff",
             Self::Chest => "chest",
             Self::Door => "door",
+            Self::Denied => "denied",
         }
     }
 }
@@ -86,6 +87,8 @@ fn render_blip(cue: SfxCue, rng: &mut Rng) -> Vec<f32> {
         SfxCue::Buff => (1800, 520.0, 1180.0, 0.22, 0.0),
         SfxCue::Chest => (3000, 260.0, 1320.0, 0.34, 0.06),
         SfxCue::Door => (1600, 300.0, 700.0, 0.18, 0.0),
+        // A refusal has to sound like a door closing, not a note.
+        SfxCue::Denied => (900, 300.0, 140.0, 0.3, 0.18),
     };
     let jitter = 0.98 + 0.04 * rng.randf();
     let mut out = Vec::with_capacity(frames);

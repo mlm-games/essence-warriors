@@ -21,7 +21,7 @@ use crate::sim::save::SaveGame;
 use crate::sim::state::{BreakThen, Panel, Phase, Player, Pops, RunState};
 use crate::sim::status::Statuses;
 use crate::sim::weapons;
-use palette::{CREAM, label, rect};
+use palette::{CORAL, CREAM, GOLD, label, rect};
 
 /// The design grid the UI scales against; the world is the same size.
 pub const DESIGN: [f32; 2] = crate::sim::state::WORLD;
@@ -91,7 +91,8 @@ pub struct CharCard {
     pub skill2: &'static str,
     pub hp: i32,
     pub armor: i32,
-    pub energy: i32,
+    /// The essence pool. It is ammunition and currency both.
+    pub essence: i32,
     pub crit: i32,
     pub price: i64,
     pub owned: bool,
@@ -120,15 +121,18 @@ pub struct DoorBadge {
 #[derive(Clone)]
 pub struct SharedUi {
     pub score: i32,
-    pub coins: i32,
+
     pub best: u32,
     pub record: bool,
     pub hp: i32,
     pub max_hp: i32,
     pub armor: i32,
     pub max_armor: i32,
-    pub energy: f32,
-    pub energy_max: f32,
+    /// The pool: what you can still fire with, and what you can still spend.
+    pub essence: f32,
+    pub essence_max: f32,
+    /// The count, so the HUD reads a number rather than a bar alone.
+    pub essence_held: i32,
     pub crit: f32,
     pub floor: u32,
     pub stage: u32,
@@ -157,8 +161,11 @@ pub struct SharedUi {
     pub doors: Vec<DoorBadge>,
     pub banner: Option<(String, f32)>,
     pub room_open: bool,
-    /// The buff offer, when one is open.
-    pub offer: Vec<(&'static str, &'static str)>,
+    /// The buff offer, when one is open: name, blurb, and what it costs out of
+    /// the same pool the guns burn.
+    pub offer: Vec<(&'static str, &'static str, i32)>,
+    /// The price you just could not pay, for as long as it shows.
+    pub offer_note: Option<i32>,
     /// The opening-floor control hint, up until the player has the idea.
     pub hint: bool,
     pub muted: bool,
@@ -185,15 +192,15 @@ impl Default for SharedUi {
     fn default() -> Self {
         Self {
             score: 0,
-            coins: 0,
             best: 0,
             record: false,
             hp: 6,
             max_hp: 6,
             armor: 5,
             max_armor: 5,
-            energy: 1.0,
-            energy_max: 1.0,
+            essence: 1.0,
+            essence_max: 1.0,
+            essence_held: 0,
             crit: 0.05,
             floor: 1,
             stage: 1,
@@ -220,6 +227,7 @@ impl Default for SharedUi {
             banner: None,
             room_open: false,
             offer: Vec::new(),
+            offer_note: None,
             hint: false,
             muted: false,
             paused: false,
@@ -255,7 +263,6 @@ pub fn sync_shared_ui(world: &mut World, ui: &mut SharedUi) {
         return;
     };
     ui.score = run.essence;
-    ui.coins = run.coins;
     ui.best = run.best;
     ui.record = run.record;
     ui.floor = run.floor;
@@ -269,11 +276,12 @@ pub fn sync_shared_ui(world: &mut World, ui: &mut SharedUi) {
     ui.revive_pending = run.revive_pending;
     ui.revives_left = run.revives_left;
     ui.hint = run.floor == 1 && run.remaining > 0 && run.loop_ == 0 && run.kills < 2;
+    ui.offer_note = run.offer_note;
     ui.offer = run
         .offer
         .iter()
         .flatten()
-        .map(|buff| (buff.name(), buff.blurb()))
+        .map(|buff| (buff.name(), buff.blurb(), crate::sim::buffs::price(*buff)))
         .collect();
 
     if let Some(player) = world.query::<&Player>().iter(world).next().copied() {
@@ -282,8 +290,9 @@ pub fn sync_shared_ui(world: &mut World, ui: &mut SharedUi) {
         ui.max_hp = player.max_hp;
         ui.armor = player.armor;
         ui.max_armor = player.max_armor;
-        ui.energy = player.energy / player.energy_max().max(1.0);
-        ui.energy_max = player.energy_max();
+        ui.essence = player.essence / player.essence_max().max(1.0);
+        ui.essence_max = player.essence_max();
+        ui.essence_held = (run.essence as f32).max(0.0) as i32;
         ui.crit = player.crit;
         ui.weapon = crate::sim::weapons::def(slot.id).name.to_string();
         ui.weapon_tier = slot.rarity().name();
@@ -335,8 +344,9 @@ pub fn sync_shared_ui(world: &mut World, ui: &mut SharedUi) {
         ui.max_hp = def.hp;
         ui.armor = def.armor;
         ui.max_armor = def.armor;
-        ui.energy = 1.0;
-        ui.energy_max = def.energy as f32;
+        ui.essence = 1.0;
+        ui.essence_max = def.essence as f32;
+        ui.essence_held = 0;
         ui.crit = def.crit as f32 / 100.0;
         ui.character = def.name;
         ui.skill_name = def.skill.name();
@@ -363,7 +373,7 @@ pub fn sync_shared_ui(world: &mut World, ui: &mut SharedUi) {
                     skill2: def.skill2.name(),
                     hp: def.hp,
                     armor: def.armor,
-                    energy: def.energy,
+                    essence: def.essence,
                     crit: def.crit,
                     price: def.price,
                     owned: heroes::owns(&save.data, *id),
@@ -474,7 +484,9 @@ pub fn compose_buff_offer(ui: &SharedUi, s: f32, vp: [f32; 2], sink: &Sink) -> V
         .offer
         .iter()
         .enumerate()
-        .map(|(index, (name, blurb))| menus::buff_card(ui, s, vp, name, blurb, index as u8, sink))
+        .map(|(index, (name, blurb, cost))| {
+            menus::buff_card(ui, s, vp, name, blurb, *cost, index as u8, sink)
+        })
         .collect();
     RBox(
         Modifier::new()
@@ -490,7 +502,27 @@ pub fn compose_buff_offer(ui: &SharedUi, s: f32, vp: [f32; 2], sink: &Sink) -> V
                     .align_items(repose_core::prelude::AlignItems::CENTER),
             )
             .child((
-                label(Modifier::new(), "TAKE A BLESSING", 34.0, CREAM, s),
+                label(Modifier::new(), "TAKE A BLESSING", 32.0, CREAM, s),
+                // The pool is on the table with the price, because the whole
+                // decision is what it costs to fire.
+                label(
+                    Modifier::new(),
+                    &format!("{} ESSENCE IN THE POOL", ui.essence_held),
+                    17.0,
+                    GOLD,
+                    s,
+                ),
+                if let Some(price) = ui.offer_note {
+                    label(
+                        Modifier::new(),
+                        &format!("NOT ENOUGH — {} SHORT", price),
+                        17.0,
+                        CORAL,
+                        s,
+                    )
+                } else {
+                    Spacer()
+                },
                 repose_ui::Row(
                     Modifier::new()
                         .gap(Dp(14.0 * s))
