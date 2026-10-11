@@ -207,8 +207,9 @@ pub struct Player {
     pub overdrive_t: f32,
     /// The seven buff slots, the build the HUD reads.
     pub buffs: [Option<BuffId>; BUFF_SLOTS],
-    /// Rounds left in a burst weapon, each one a heartbeat behind the last.
+    /// Rounds left in a burst weapon, and the gap before the next one.
     pub burst: u8,
+    pub burst_cd: f32,
     /// How long a bow has been drawn, and the burst it still owes.
     pub charge_t: f32,
 }
@@ -244,6 +245,7 @@ impl Player {
             overdrive_t: 0.0,
             buffs: [None; BUFF_SLOTS],
             burst: 0,
+            burst_cd: 0.0,
             charge_t: 0.0,
         }
     }

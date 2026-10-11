@@ -2641,19 +2641,13 @@ pub fn fire(world: &mut World, pos: Vec2, aim: Vec2, rng: &mut Rng) -> bool {
             if matches!(shot.pattern, Pattern::Return) {
                 vel = aim * shot.speed;
             }
-            let bullet = Bullet::shot(
-                pos + aim * 18.0,
-                vel,
-                shot.life,
-                shot.damage,
-                shot.radius,
-                true,
-            )
-            .pierce(shot.pierce)
-            .aoe(shot.aoe)
-            .status_opt(shot.status)
-            .element_opt(shot.element)
-            .knock(shot.knock);
+            let (dmg, status) = resolve_hit(rng, &shot);
+            let bullet = Bullet::shot(pos + aim * 18.0, vel, shot.life, dmg, shot.radius, true)
+                .pierce(shot.pierce)
+                .aoe(shot.aoe)
+                .status_opt(status)
+                .element_opt(shot.element)
+                .knock(shot.knock);
             let built = if let Pattern::Bounce { hops } = shot.pattern {
                 bullet.bounces(hops.max(1))
             } else {
@@ -2663,12 +2657,15 @@ pub fn fire(world: &mut World, pos: Vec2, aim: Vec2, rng: &mut Rng) -> bool {
         }
         Pattern::Lob => lob(world, pos, aim, &shot, rng),
         Pattern::Burst { count, .. } => {
-            fire_volley(world, pos, aim, &shot, 1, rng);
+            fire_volley(world, pos, aim, &shot, 1, rng, 1.0);
             let mut q = world.query::<&mut Player>();
             if let Some(mut player) = q.iter_mut(world).next() {
                 player.burst = count.saturating_sub(1);
             }
         }
+        // A drawn bow lands for what it was drawn to, and the draw is spent on
+        // release. The bonus is folded into the round before it exists, never
+        // into every round already in the air.
         Pattern::Charge => {
             let held = world
                 .query::<&Player>()
@@ -2676,36 +2673,38 @@ pub fn fire(world: &mut World, pos: Vec2, aim: Vec2, rng: &mut Rng) -> bool {
                 .next()
                 .map(|p| p.charge_t)
                 .unwrap_or(0.0);
-            fire_volley(world, pos, aim, &shot, shot.pellets, rng);
             let power = (held / 0.7).clamp(0.0, 1.0);
-            let mut q = world.query::<&mut Player>();
-            if let Some(mut player) = q.iter_mut(world).next() {
-                player.charge_t = 0.0;
+            {
+                let mut q = world.query::<&mut Player>();
+                if let Some(mut player) = q.iter_mut(world).next() {
+                    player.charge_t = 0.0;
+                }
             }
-            let bonus = 1.0 + power * 1.6;
-            let mut q = world.query::<&mut Bullet>();
-            for mut bullet in q.iter_mut(world) {
-                bullet.dmg *= bonus;
-            }
+            fire_volley(world, pos, aim, &shot, shot.pellets, rng, 1.0 + power * 1.6);
         }
-        _ => fire_volley(world, pos, aim, &shot, shot.pellets, rng),
+        _ => fire_volley(world, pos, aim, &shot, shot.pellets, rng, 1.0),
     }
     queue_sfx(world, SfxCue::Shoot);
     true
 }
 
-/// The rest of a burst, one round per gap.
+/// The rest of a burst, one round per gap. Without the gap a three-round burst
+/// is a single frame of three rounds, which reads as a louder single shot
+/// rather than a burst.
 pub fn burst_system(world: &mut World) {
     let owed = {
         let mut q = world.query::<&mut Player>();
         let Some(mut player) = q.iter_mut(world).next() else {
             return;
         };
-        if player.burst == 0 {
+        if player.burst == 0 || player.burst_cd > 0.0 {
             return;
         }
         let owed = player.burst;
         player.burst -= 1;
+        if player.burst > 0 {
+            player.burst_cd = 0.08;
+        }
         owed
     };
     if owed == 0 {
@@ -2734,23 +2733,62 @@ pub fn burst_system(world: &mut World) {
         .elapsed_secs
         .to_bits();
     let mut rng = super::rng::Rng::new(seed ^ 0x5DEE_CE1D);
-    fire_volley(world, at, aim, &shot, 1, &mut rng);
+    fire_volley(world, at, aim, &shot, 1, &mut rng, 1.0);
 }
 
-fn fire_volley(world: &mut World, pos: Vec2, aim: Vec2, shot: &Shot, count: u8, rng: &mut Rng) {
+/// One round's damage and status after the weapon's crit rule. Every weapon
+/// identity depends on which rule it uses, so this is where a plain gun and an
+/// elemental gun of the same damage number stop being the same gun.
+pub fn resolve_hit(rng: &mut Rng, shot: &Shot) -> (f32, Option<Status>) {
+    match shot.crit_rule {
+        // A plain solid projectile doubles.
+        Crit::Double => {
+            let crit = rng.randf() < shot.crit;
+            (shot.damage * if crit { 2.0 } else { 1.0 }, shot.status)
+        }
+        // An elemental gun trades the double for the status, at the same
+        // damage. A hammer does the same, which is why it stuns instead.
+        Crit::StatusOnly => {
+            let crit = rng.randf() < shot.crit;
+            (shot.damage, if crit { shot.status } else { None })
+        }
+        // Splash cannot crit at all; the status rolls per hit instead.
+        Crit::StatusRandom => (
+            shot.damage,
+            if rng.randf() < 0.35 {
+                shot.status
+            } else {
+                None
+            },
+        ),
+        // A beam never crits, but it still carries its element.
+        Crit::Never => (shot.damage, shot.status),
+    }
+}
+
+fn fire_volley(
+    world: &mut World,
+    pos: Vec2,
+    aim: Vec2,
+    shot: &Shot,
+    count: u8,
+    rng: &mut Rng,
+    mult: f32,
+) {
     for _ in 0..count.max(1) {
+        let (dmg, status) = resolve_hit(rng, shot);
         let dir = rotate(aim, jitter(rng, shot));
         let mut bullet = Bullet::shot(
             pos + dir * 18.0,
             dir * shot.speed,
             shot.life,
-            shot.damage,
+            dmg * mult,
             shot.radius,
             true,
         )
         .pierce(shot.pierce)
         .aoe(shot.aoe)
-        .status_opt(shot.status)
+        .status_opt(status)
         .element_opt(shot.element)
         .knock(shot.knock);
         if matches!(shot.pattern, Pattern::Homing) {
@@ -2763,18 +2801,19 @@ fn fire_volley(world: &mut World, pos: Vec2, aim: Vec2, shot: &Shot, count: u8, 
 fn radial(world: &mut World, pos: Vec2, shot: &Shot, arms: u8, rng: &mut Rng) {
     let step = std::f32::consts::TAU / arms as f32;
     for i in 0..arms {
+        let (dmg, status) = resolve_hit(rng, shot);
         let dir = rotate(Vec2::X, step * i as f32 + rng.range(-0.05, 0.05));
         world.spawn(
             Bullet::shot(
                 pos + dir * 18.0,
                 dir * shot.speed,
                 shot.life,
-                shot.damage,
+                dmg,
                 shot.radius,
                 true,
             )
             .aoe(shot.aoe)
-            .status_opt(shot.status)
+            .status_opt(status)
             .element_opt(shot.element)
             .knock(shot.knock),
         );
@@ -2783,17 +2822,18 @@ fn radial(world: &mut World, pos: Vec2, shot: &Shot, arms: u8, rng: &mut Rng) {
 
 fn lob(world: &mut World, pos: Vec2, aim: Vec2, shot: &Shot, rng: &mut Rng) {
     let dir = rotate(aim, jitter(rng, shot));
+    let (dmg, status) = resolve_hit(rng, shot);
     world.spawn(
         Bullet::shot(
             pos + dir * 18.0,
             dir * shot.speed,
             shot.life,
-            shot.damage,
+            dmg,
             shot.radius,
             true,
         )
         .aoe(shot.aoe)
-        .status_opt(shot.status)
+        .status_opt(status)
         .element_opt(shot.element)
         .knock(shot.knock)
         .gravity(300.0),
@@ -2865,5 +2905,6 @@ pub fn energy_system(world: &mut World) {
         player.energy = (player.energy + regen).min(max);
         player.fire_cd = (player.fire_cd - dt).max(0.0);
         player.charge_t = (player.charge_t - dt).max(0.0);
+        player.burst_cd = (player.burst_cd - dt).max(0.0);
     }
 }

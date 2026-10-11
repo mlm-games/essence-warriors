@@ -557,12 +557,10 @@ pub fn swing(world: &mut World, pos: Vec2, aim: Vec2, shot: &Shot) {
         _ => 90.0,
     };
     let half = (arc * 0.5) * std::f32::consts::PI / 180.0;
-    let in_arc = |to: Vec2| {
-        let forward = to.dot(aim);
-        forward > 0.0 && to.length_squared() <= (reach + 26.0).powi(2) || to.length() < 30.0
-    };
+    // A swing covers a cone in front of you, plus everything already touching
+    // you: the source lets a blade stop what is already at your face.
     let within =
-        |to: Vec2| to.length() < 30.0 || (aim.angle_to(to).abs() <= half && forward_ok(to, aim));
+        |to: Vec2| to.length() < 34.0 || (aim.angle_to(to).abs() <= half && to.dot(aim) > 0.0);
 
     let hit: Vec<(Entity, Vec2)> = world
         .query::<(Entity, &Enemy)>()
@@ -573,20 +571,13 @@ pub fn swing(world: &mut World, pos: Vec2, aim: Vec2, shot: &Shot) {
         })
         .map(|(entity, enemy)| (entity, enemy.pos))
         .collect();
-    let crit = world
-        .query::<&Player>()
-        .iter(world)
-        .next()
-        .map(|p| p.crit)
-        .unwrap_or(0.0);
     for (i, (entity, epos)) in hit.iter().enumerate() {
+        if i > shot.pierce as usize {
+            continue;
+        }
         if let Ok(mut entity_ref) = world.get_entity_mut(*entity)
             && let Some(mut e) = entity_ref.get_mut::<Enemy>()
         {
-            // A swing with pierce keeps going; without it, one body is enough.
-            if i > shot.pierce as usize {
-                continue;
-            }
             e.hp -= shot.damage;
             e.hit_flash = 0.12;
             e.push = (epos - pos).normalize_or_zero() * shot.knock * 4.0;
@@ -599,8 +590,6 @@ pub fn swing(world: &mut World, pos: Vec2, aim: Vec2, shot: &Shot) {
             .list
             .push((*epos, super::state::POP_LIFE, shot.damage as i32));
     }
-    let _ = crit;
-    let _ = in_arc;
 
     // The arc clears enemy fire. This is what a sword is for.
     let cleared: Vec<(Entity, Vec2)> = world
@@ -624,10 +613,6 @@ pub fn swing(world: &mut World, pos: Vec2, aim: Vec2, shot: &Shot) {
         .swings
         .push((pos, aim, reach, arc));
     queue_sfx(world, SfxCue::Hit);
-}
-
-fn forward_ok(to: Vec2, aim: Vec2) -> bool {
-    to.dot(aim) >= 0.0
 }
 
 /// The bare-handed swipe: no weapon in your hand, or a gun you cannot swing.

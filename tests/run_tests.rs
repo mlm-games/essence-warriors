@@ -9,6 +9,7 @@ use essence_warriors::sim::arena::Arena;
 use essence_warriors::sim::enemies::apply_status;
 use essence_warriors::sim::enemies::{Enemy, EnemyKind};
 use essence_warriors::sim::heroes::CharacterId;
+use essence_warriors::sim::rng::Rng;
 use essence_warriors::sim::rooms::Room;
 use essence_warriors::sim::state::{
     Bullet, InputState, Intents, PendingAction, Phase, Player, Pops, RunState, SfxQueue,
@@ -69,6 +70,11 @@ fn clear_room(world: &mut World) {
     for entity in live {
         world.entity_mut(entity).despawn();
     }
+}
+
+fn held(world: &mut World) -> essence_warriors::sim::weapons::Shot {
+    let me = player(world);
+    essence_warriors::sim::weapons::loadout(&me, me.weapon())
 }
 
 fn player(world: &mut World) -> Player {
@@ -640,6 +646,68 @@ fn a_room_plays_end_to_end_with_weapons_from_the_table() {
         let spec = weapons::def(*id);
         assert!(spec.damage > 0.0, "{:?} is an empty row", id);
     }
+}
+
+/// The crit rules, end to end. These were silently dropped once during the
+/// table rewrite, so they get a test that fails loudly rather than quietly
+/// turning every elemental gun into a plain one.
+#[test]
+fn a_critical_hit_obeys_the_weapons_own_rule() {
+    use essence_warriors::sim::weapons::*;
+    let mut world = world();
+    start(&mut world);
+
+    // A plain pistol: over many pulls, some rounds double and some do not.
+    weapons::grant(&mut world, WeaponSlot::new(WeaponId::Hollowpoint));
+    let shot = held(&mut world);
+    assert_eq!(shot.crit_rule, Crit::Double);
+    let mut doubled = 0;
+    for seed in 0..60u64 {
+        let mut rng = Rng::new(seed);
+        let (dmg, _) = resolve_hit(&mut rng, &shot);
+        if dmg > shot.damage {
+            doubled += 1;
+        }
+    }
+    assert!(
+        doubled > 0 && doubled < 60,
+        "a plain gun should crit some of 60 pulls, crit {doubled}"
+    );
+
+    // An elemental pistol: the same pulls, and none of them double.
+    weapons::grant(&mut world, WeaponSlot::new(WeaponId::Tinderpin));
+    let shot = held(&mut world);
+    assert_eq!(shot.crit_rule, Crit::StatusOnly);
+    let mut burned = 0;
+    for seed in 0..60u64 {
+        let mut rng = Rng::new(seed);
+        let (dmg, status) = resolve_hit(&mut rng, &shot);
+        assert_eq!(
+            dmg, shot.damage,
+            "an elemental gun must not double on a crit"
+        );
+        if status.is_some() {
+            burned += 1;
+        }
+    }
+    assert!(
+        burned > 0,
+        "an elemental gun's crits must apply their status"
+    );
+
+    // Splash: never a crit at all, but the status still rolls.
+    weapons::grant(&mut world, WeaponSlot::new(WeaponId::Mortar));
+    let shot = held(&mut world);
+    assert_eq!(shot.crit_rule, Crit::StatusRandom);
+    for seed in 0..60u64 {
+        let mut rng = Rng::new(seed);
+        assert_eq!(resolve_hit(&mut rng, &shot).0, shot.damage);
+    }
+
+    // A beam: nothing at all.
+    weapons::grant(&mut world, WeaponSlot::new(WeaponId::Wisp));
+    let shot = held(&mut world);
+    assert_eq!(shot.crit_rule, Crit::Never);
 }
 
 #[test]
