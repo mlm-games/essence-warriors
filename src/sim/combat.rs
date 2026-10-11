@@ -1,16 +1,19 @@
-//! Combat: bullets fly, bullets land, bodies touch. Friendly and hostile fire
-//! share one step so a bullet never behaves differently because of who shot it.
+//! Combat: rounds fly, rounds land, bodies touch. The damage model is the one
+//! that makes a run about armor: raw damage meets defense (with diminishing
+//! returns), armor soaks what is left, health takes the spill. Bodies bumping
+//! you do nothing; only telegraphed attacks hurt.
 
 use bevy_ecs::prelude::*;
 use glam::Vec2;
 
 use super::arena::{Arena, push_out};
-use super::enemies::{Enemy, def};
-use super::heroes;
+use super::buffs;
+use super::enemies::{self, Enemy, EnemyKind, def};
 use super::state::{
-    Bullet, Essence, EssencePickup, InputState, PLAYER_R, Player, Pops, RunState, SfxCue, WORLD,
-    queue_sfx,
+    ARMOR_REGEN_DELAY, ARMOR_REGEN_RATE, Bullet, Chest, Drop, MELEE_RANGE, PLAYER_R, Pickup,
+    Player, Pops, RunState, SfxCue, WORLD, queue_sfx,
 };
+use super::status::{self, Status, Statuses};
 use super::weapons;
 
 pub fn bullets(world: &mut World) {
@@ -22,23 +25,48 @@ pub fn bullets(world: &mut World) {
     let mut gone: Vec<Entity> = Vec::new();
     let mut bursts: Vec<(Vec2, f32, f32, bool)> = Vec::new();
 
-    let live: Vec<(Entity, Vec2, f32, f32, f32, f32, bool)> = world
+    // Homing rounds steer toward the nearest body: the boomerang and any
+    // tagged shot curve rather than fly straight.
+    let targets: Vec<Vec2> = world
+        .query::<&Enemy>()
+        .iter(world)
+        .map(|enemy| enemy.pos)
+        .collect();
+
+    let live: Vec<(Entity, Vec2, Vec2, f32, f32, f32, f32, bool, f32)> = world
         .query::<(Entity, &Bullet)>()
         .iter(world)
         .map(|(entity, bullet)| {
+            let mut vel = bullet.vel;
+            if bullet.homing > 0.0 && !targets.is_empty() {
+                let best = targets
+                    .iter()
+                    .min_by(|a, b| {
+                        a.distance_squared(bullet.pos)
+                            .partial_cmp(&b.distance_squared(bullet.pos))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .copied();
+                if let Some(target) = best {
+                    let want = (target - bullet.pos).normalize_or_zero() * bullet.vel.length();
+                    vel = vel.lerp(want, (bullet.homing * dt).clamp(0.0, 1.0));
+                }
+            }
             (
                 entity,
-                bullet.pos + bullet.vel * dt,
+                bullet.pos + vel * dt,
+                vel,
                 bullet.life - dt,
                 bullet.r,
                 bullet.aoe,
                 bullet.dmg,
                 bullet.friendly,
+                bullet.homing,
             )
         })
         .collect();
 
-    for (entity, next, life, r, aoe, dmg, friendly) in live {
+    for (entity, next, vel, life, r, aoe, dmg, friendly, homing) in live {
         let wall = next.x < r || next.y < r || next.x > WORLD[0] - r || next.y > WORLD[1] - r;
         let cover = blocks.iter().any(|block| {
             next.x > block.min.x
@@ -46,7 +74,11 @@ pub fn bullets(world: &mut World) {
                 && next.y > block.min.y
                 && next.y < block.max.y
         });
-        if life <= 0.0 || wall || cover {
+        let expiry = life <= 0.0 || wall || cover;
+        if expiry {
+            if !friendly && aoe > 0.0 {
+                explode(world, next, aoe, dmg, false);
+            }
             bursts.push((next, aoe, dmg, friendly));
             gone.push(entity);
             continue;
@@ -55,12 +87,14 @@ pub fn bullets(world: &mut World) {
             && let Some(mut bullet) = entity_ref.get_mut::<Bullet>()
         {
             bullet.pos = next;
+            bullet.vel = vel;
             bullet.life = life;
+            bullet.homing = homing;
         }
     }
 
     for (at, aoe, dmg, friendly) in bursts {
-        if aoe > 0.0 {
+        if aoe > 0.0 && friendly {
             explode(world, at, aoe, dmg, friendly);
         }
     }
@@ -79,132 +113,283 @@ pub fn hits(world: &mut World) {
         .query::<&Player>()
         .iter(world)
         .next()
-        .map(|p| (p.pos, p.invuln, p.shield));
-    let bullets: Vec<(Entity, Vec2, Vec2, f32, f32, u8, u8, f32, f32, f32, bool)> = world
+        .map(|p| (p.pos, p.invuln));
+
+    let mut spent_friendly: Vec<(Entity, Vec2, f32, u8, f32)> = Vec::new();
+    let mut wounded: Vec<(Entity, Vec2, Vec2, f32, Option<Status>, f32)> = Vec::new();
+    let mut spent_hostile: Vec<Entity> = Vec::new();
+
+    let bullets: Vec<(Entity, Bullet)> = world
         .query::<(Entity, &Bullet)>()
         .iter(world)
-        .map(|(entity, bullet)| {
-            (
-                entity,
-                bullet.pos,
-                bullet.vel,
-                bullet.r,
-                bullet.dmg,
-                bullet.pierce,
-                bullet.hits,
-                bullet.aoe,
-                bullet.burn,
-                bullet.slow,
-                bullet.friendly,
-            )
-        })
-        .collect();
-    if bullets.is_empty() {
-        return;
-    }
-    let enemies: Vec<(Entity, Vec2, f32)> = world
-        .query::<(Entity, &Enemy)>()
-        .iter(world)
-        .map(|(entity, enemy)| (entity, enemy.pos, def(enemy.kind).radius))
+        .map(|(entity, bullet)| (entity, *bullet))
         .collect();
 
-    let mut dead: Vec<(Entity, Vec2, f32, f32, bool)> = Vec::new();
-    let mut wounded: Vec<(Entity, Vec2, Vec2, f32, f32, f32, f32)> = Vec::new();
-    for (entity, pos, vel, r, dmg, pierce, hits, aoe, burn, slow, friendly) in bullets {
-        if friendly {
-            let mut spent = hits;
-            for (enemy_entity, epos, er) in enemies.iter() {
-                if spent as i32 > pierce as i32 {
+    for (bullet_entity_id, bullet) in bullets {
+        if bullet.friendly {
+            let enemies: Vec<(Entity, Vec2, f32)> = world
+                .query::<(Entity, &Enemy)>()
+                .iter(world)
+                .map(|(id, enemy)| (id, enemy.pos, def(enemy.kind).radius))
+                .collect();
+            let mut spent = bullet.hits;
+            for (enemy_entity, epos, er) in enemies {
+                if spent as i32 > bullet.pierce as i32 {
                     break;
                 }
-                if pos.distance(*epos) > r + *er {
+                if bullet.pos.distance(epos) > bullet.r + er {
                     continue;
                 }
-                let push = if vel.length_squared() > 1.0 {
-                    vel.normalize()
+                let push = if bullet.vel.length_squared() > 1.0 {
+                    bullet.vel.normalize()
                 } else {
-                    (*epos - pos).normalize_or_zero()
+                    (epos - bullet.pos).normalize_or_zero()
                 };
-                wounded.push((*enemy_entity, *epos, push, 60.0, burn, slow, dmg));
+                wounded.push((
+                    enemy_entity,
+                    epos,
+                    push,
+                    bullet.dmg,
+                    bullet.status,
+                    bullet.knock,
+                ));
                 spent += 1;
             }
-            if spent > hits {
-                if spent as i32 > pierce as i32 {
-                    dead.push((entity, pos, aoe, 7.0, friendly));
-                } else if let Ok(mut entity_ref) = world.get_entity_mut(entity)
-                    && let Some(mut b) = entity_ref.get_mut::<Bullet>()
-                {
-                    b.hits = spent;
-                }
+            if spent > bullet.hits {
+                spent_friendly.push((
+                    bullet_entity_id,
+                    bullet.pos,
+                    bullet.aoe,
+                    bullet.pierce,
+                    bullet.dmg,
+                ));
             }
-        } else if let Some((ppos, invuln, _)) = player
+        } else if let Some((ppos, invuln)) = player
             && invuln <= 0.0
-            && pos.distance(ppos) <= r + PLAYER_R
+            && bullet.pos.distance(ppos) <= bullet.r + PLAYER_R
         {
-            dead.push((entity, pos, aoe, 1.0, friendly));
-            hurt(world, 1);
+            spent_hostile.push(bullet_entity_id);
+            hurt_raw(world, bullet.dmg);
         }
     }
 
-    for (entity, _at, push, knock, burn, slow, dmg) in wounded {
-        if let Ok(mut entity_ref) = world.get_entity_mut(entity)
-            && let Some(mut e) = entity_ref.get_mut::<Enemy>()
-        {
-            e.hp -= dmg;
-            e.hit_flash = 0.1;
-            e.push = push * knock;
-            if burn > 0.0 {
-                e.burn_t = 3.0;
-                e.burn_dps = e.burn_dps.max(burn);
+    for (entity, _at, push, dmg, status, knock) in wounded {
+        if let Ok(mut entity_ref) = world.get_entity_mut(entity) {
+            let weak = entity_ref
+                .get::<Statuses>()
+                .map(|statuses| statuses.weak_t > 0.0)
+                .unwrap_or(false);
+            if let Some(mut enemy) = entity_ref.get_mut::<Enemy>() {
+                enemy.hp -= dmg * if weak { 1.5 } else { 1.0 };
+                enemy.hit_flash = 0.1;
+                enemy.push = push * knock;
             }
-            if slow > 0.0 {
-                e.slow_t = 3.0;
+            if let Some(status) = status {
+                enemies::apply_status(world, entity, status);
             }
         }
     }
-    for (entity, at, aoe, dmg, friendly) in dead {
-        if aoe > 0.0 {
-            explode(world, at, aoe, dmg, friendly);
+    // A round that has spent its pierce leaves the field; one that still has
+    // pierce left keeps going with the count bumped.
+    for (entity, at, aoe, pierce, dmg) in spent_friendly {
+        let spent_out = {
+            let Ok(mut entity_ref) = world.get_entity_mut(entity) else {
+                continue;
+            };
+            let Some(mut bullet) = entity_ref.get_mut::<Bullet>() else {
+                continue;
+            };
+            bullet.hits += 1;
+            bullet.hits as i32 > pierce as i32
+        };
+        if spent_out {
+            if aoe > 0.0 {
+                explode(world, at, aoe, dmg, true);
+            }
+            world.entity_mut(entity).despawn();
         }
+    }
+    for entity in spent_hostile {
         world.entity_mut(entity).despawn();
     }
 }
 
-/// An enemy touching the player lands one hit, shoves the player clear and
-/// shoves itself clear too: contact that chains means three hearts gone in a
-/// corner with no way to answer it.
+/// Splash damage. Enemy splashes (the shaman's stars, the giant's clumps) hurt
+/// the player; friendly splashes hurt enemies.
+fn explode(world: &mut World, at: Vec2, radius: f32, dmg: f32, friendly: bool) {
+    if friendly {
+        let victims: Vec<(Entity, Vec2)> = world
+            .query::<(Entity, &Enemy)>()
+            .iter(world)
+            .filter(|(_, enemy)| enemy.pos.distance(at) <= radius + def(enemy.kind).radius)
+            .map(|(entity, enemy)| (entity, enemy.pos))
+            .collect();
+        for (entity, epos) in victims {
+            if let Ok(mut entity_ref) = world.get_entity_mut(entity)
+                && let Some(mut e) = entity_ref.get_mut::<Enemy>()
+            {
+                e.hp -= dmg;
+                e.hit_flash = 0.12;
+                e.push = (epos - at).normalize_or_zero() * 180.0;
+            }
+        }
+    } else if let Some(player) = world.query::<&Player>().iter(world).next()
+        && player.invuln <= 0.0
+        && player.pos.distance(at) <= radius + PLAYER_R
+    {
+        hurt_raw(world, dmg);
+    }
+    world.resource_mut::<Pops>().bursts.push((at, 0.32));
+}
+
+/// Damage over time on the player, and the slow that comes with the poison.
+/// Freeze and stun hold both cooldowns: a frozen warrior does not recover
+/// while frozen.
+pub fn armor_and_burn(world: &mut World) {
+    if !world.resource::<RunState>().playing() {
+        return;
+    }
+    let dt = world.resource::<repame_sim::SimTime>().delta_secs;
+    let mut damage = 0.0;
+    {
+        let mut q = world.query::<(&mut Statuses, &mut Player)>();
+        let Some((mut statuses, mut player)) = q.iter_mut(world).next() else {
+            return;
+        };
+        statuses.burn_t = (statuses.burn_t - dt).max(0.0);
+        statuses.poison_t = (statuses.poison_t - dt).max(0.0);
+        statuses.freeze_t = (statuses.freeze_t - dt).max(0.0);
+        statuses.stun_t = (statuses.stun_t - dt).max(0.0);
+        statuses.shock_t = (statuses.shock_t - dt).max(0.0);
+        statuses.weak_t = (statuses.weak_t - dt).max(0.0);
+        statuses.tick += dt;
+        if statuses.burn_t > 0.0 && statuses.tick >= 1.0 {
+            statuses.tick -= 1.0;
+            damage += 1.0;
+        }
+        // Armor trickles back once the room has left you alone.
+        if player.armor_delay > 0.0 {
+            player.armor_delay = (player.armor_delay - dt).max(0.0);
+        } else if (player.armor as f32) < player.max_armor as f32 {
+            player.armor =
+                (player.armor as f32 + ARMOR_REGEN_RATE * dt).min(player.max_armor as f32) as i32;
+        }
+    }
+    if damage > 0.0 {
+        hurt_raw(world, damage);
+    }
+}
+
+/// The damage model: defense with diminishing returns, then armor, then
+/// health. This is why a Warden can stand in a hail of arrows and a Brute
+/// cannot.
+pub fn hurt_raw(world: &mut World, raw: f32) {
+    let shock = world
+        .query::<&Statuses>()
+        .iter(world)
+        .next()
+        .map(|statuses| statuses.shock_t > 0.0)
+        .unwrap_or(false);
+    let died = {
+        let mut q = world.query::<&mut Player>();
+        let Some(mut player) = q.iter_mut(world).next() else {
+            return;
+        };
+        if player.invuln > 0.0 {
+            return;
+        }
+        let defense = effective_defense(player.defense + buffs::defense(&player));
+        let mut dmg = (raw - defense as f32).max(0.0);
+        if shock {
+            dmg += 2.0;
+        }
+        // Armor soaks first; the spill goes to health.
+        let soaked = (player.armor as f32).min(dmg);
+        player.armor -= soaked as i32;
+        dmg -= soaked;
+        if dmg > 0.0 {
+            // Health floors at zero: a run ends at nothing, never below it.
+            player.hp = (player.hp - dmg.ceil() as i32).max(0);
+        }
+        player.invuln = super::state::INVULN;
+        player.armor_delay = ARMOR_REGEN_DELAY;
+        if buffs::instant_armor(&player) && player.armor == 0 {
+            player.armor = (player.max_armor as f32 * 0.5) as i32;
+        }
+        player.hp <= 0
+    };
+    queue_sfx(world, SfxCue::Hurt);
+    if died {
+        queue_sfx(world, SfxCue::Death);
+        super::state::end_run(world);
+    }
+}
+
+/// Defense with the diminishing curve. Every point is worth less than the last
+/// and the steps get wider: one point removes one, four removes three, eight
+/// removes five, and a hundred still only removes twelve. This is why armor
+/// and hearts matter more than a defense stack, and why a boss is a boss.
+pub fn effective_defense(raw: i32) -> i32 {
+    const THRESHOLDS: [(i32, i32); 12] = [
+        (100, 12),
+        (71, 11),
+        (50, 10),
+        (35, 9),
+        (24, 8),
+        (17, 7),
+        (12, 6),
+        (8, 5),
+        (5, 4),
+        (3, 3),
+        (2, 2),
+        (1, 1),
+    ];
+    let net = raw.max(0);
+    for (needed, reduction) in THRESHOLDS {
+        if net >= needed {
+            return reduction;
+        }
+    }
+    0
+}
+
+/// Contact damage only from a body whose archetype actually hurts by touching
+/// (the boars and the bosses). A grunt walking into you is not a hit.
 pub fn contact(world: &mut World) {
     if !world.resource::<RunState>().playing() {
         return;
     }
-    let Some((ppos, invuln, hp, shield)) = world
+    let Some((ppos, invuln, hp)) = world
         .query::<&Player>()
         .iter(world)
         .next()
-        .map(|p| (p.pos, p.invuln, p.hp, p.shield))
+        .map(|p| (p.pos, p.invuln, p.hp))
     else {
         return;
     };
-    if invuln > 0.0 || hp <= 0 || shield > 0 {
+    if invuln > 0.0 || hp <= 0 {
         return;
     }
-    let touching: Vec<(Entity, Vec2, i32)> = world
+    let touching: Vec<(Entity, Vec2, EnemyKind, i32)> = world
         .query::<(Entity, &Enemy)>()
         .iter(world)
-        .filter(|(_, enemy)| enemy.pos.distance(ppos) <= def(enemy.kind).radius + PLAYER_R)
-        .map(|(entity, enemy)| (entity, enemy.pos, def(enemy.kind).contact))
+        .filter(|(_, enemy)| {
+            let contact = def(enemy.kind).contact;
+            contact > 0 && enemy.pos.distance(ppos) <= def(enemy.kind).radius + PLAYER_R
+        })
+        .map(|(entity, enemy)| (entity, enemy.pos, enemy.kind, def(enemy.kind).contact))
         .collect();
-    let Some((toucher, epos, damage)) = touching.first().copied() else {
+    let Some((toucher, epos, _kind, damage)) = touching.first().copied() else {
         return;
     };
     let away = (ppos - epos).normalize_or_zero();
-    hurt(world, damage);
+    hurt_raw(world, damage as f32);
     if let Ok(mut entity_ref) = world.get_entity_mut(toucher)
         && let Some(mut enemy) = entity_ref.get_mut::<Enemy>()
     {
-        // A real stagger, not a nudge: the toucher has to cross the gap again,
-        // so being touched costs a heart and a heartbeat, not the run.
-        enemy.pos = epos + away * (def(enemy.kind).radius + PLAYER_R + 90.0);
+        // A real stagger, not a nudge: the toucher has to cross the gap again.
+        let gap = def(enemy.kind).radius + PLAYER_R + 90.0;
+        enemy.pos = epos + away * gap;
         enemy.vel = away * 240.0;
         enemy.teleg = 0.0;
         enemy.phase = 0;
@@ -216,28 +401,6 @@ pub fn contact(world: &mut World) {
         player.dash_dir = away;
         player.dash_t = 0.14;
     }
-}
-
-fn explode(world: &mut World, at: Vec2, radius: f32, dmg: f32, friendly: bool) {
-    if !friendly {
-        return;
-    }
-    let victims: Vec<(Entity, Vec2)> = world
-        .query::<(Entity, &Enemy)>()
-        .iter(world)
-        .filter(|(_, enemy)| enemy.pos.distance(at) <= radius + def(enemy.kind).radius)
-        .map(|(entity, enemy)| (entity, enemy.pos))
-        .collect();
-    for (entity, epos) in victims {
-        if let Ok(mut entity_ref) = world.get_entity_mut(entity)
-            && let Some(mut e) = entity_ref.get_mut::<Enemy>()
-        {
-            e.hp -= dmg;
-            e.hit_flash = 0.12;
-            e.push = (epos - at).normalize_or_zero() * 160.0;
-        }
-    }
-    world.resource_mut::<Pops>().bursts.push((at, 0.32));
 }
 
 /// A ring of damage and shove: every skill that clears space uses this, so
@@ -259,60 +422,101 @@ pub fn shockwave(world: &mut World, at: Vec2, radius: f32, dmg: f32, knock: f32)
         }
     }
     world.resource_mut::<Pops>().bursts.push((at, 0.4));
-    queue_sfx(world, SfxCue::Skill);
 }
 
-/// One hit on the player: a block eats it first, then a heart, then mercy
-/// frames, then the run's end at zero.
-pub fn hurt(world: &mut World, damage: i32) {
-    enum Outcome {
-        Nothing,
-        Blocked,
-        Wounded { died: bool },
-    }
-    let outcome = {
-        let mut q = world.query::<&mut Player>();
-        let Some(mut player) = q.iter_mut(world).next() else {
-            return;
+/// Everything inside a radius, for skills that then apply a status.
+pub fn in_radius(world: &mut World, at: Vec2, radius: f32) -> Vec<(Entity, Vec2)> {
+    world
+        .query::<(Entity, &Enemy)>()
+        .iter(world)
+        .filter(|(_, enemy)| enemy.pos.distance(at) <= radius + def(enemy.kind).radius)
+        .map(|(entity, enemy)| (entity, enemy.pos))
+        .collect()
+}
+
+/// Lightning that leaps between bodies, chaining and stunning.
+pub fn chain_storm(world: &mut World, from: Vec2, links: u8, dmg: f32, status: Status) {
+    let mut targets: Vec<(Vec2, Entity)> = world
+        .query::<(Entity, &Enemy)>()
+        .iter(world)
+        .map(|(entity, enemy)| (enemy.pos, entity))
+        .collect();
+    let mut cursor = from;
+    let mut used: Vec<Entity> = Vec::new();
+    for _link in 0..links {
+        let best = targets
+            .iter()
+            .filter(|(_, entity)| !used.contains(entity))
+            .min_by(|(a, _), (b, _)| {
+                a.distance_squared(cursor)
+                    .partial_cmp(&b.distance_squared(cursor))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .filter(|(pos, _)| pos.distance(cursor) <= 320.0);
+        let Some((at, entity)) = best else {
+            break;
         };
-        if player.invuln > 0.0 {
-            Outcome::Nothing
-        } else if player.shield > 0 {
-            player.shield -= 1;
-            player.invuln = 1.2;
-            Outcome::Blocked
-        } else {
-            player.hp -= damage;
-            player.invuln = super::state::INVULN;
-            Outcome::Wounded {
-                died: player.hp <= 0,
-            }
+        used.push(*entity);
+        if let Ok(mut entity_ref) = world.get_entity_mut(*entity)
+            && let Some(mut e) = entity_ref.get_mut::<Enemy>()
+        {
+            e.hp -= dmg;
+            e.hit_flash = 0.12;
+            e.push = (e.pos - cursor).normalize_or_zero() * 200.0;
         }
-    };
-    match outcome {
-        Outcome::Nothing => {}
-        Outcome::Blocked => {
-            let at = world
-                .query::<&Player>()
-                .iter(world)
-                .next()
-                .map(|p| p.pos)
-                .unwrap_or(Vec2::ZERO);
-            world.resource_mut::<Pops>().bursts.push((at, 0.3));
-            queue_sfx(world, SfxCue::Ui);
-        }
-        Outcome::Wounded { died } => {
-            queue_sfx(world, SfxCue::Hurt);
-            if died {
-                queue_sfx(world, SfxCue::Death);
-                super::state::end_run(world);
-            }
-        }
+        enemies::apply_status(world, *entity, status);
+        world
+            .resource_mut::<Pops>()
+            .list
+            .push((*at, 0.4, dmg as i32));
+        cursor = *at;
     }
+    targets.clear();
 }
 
-/// Essence on the floor and the weapons that come with it: walking over a
-/// drop banks the essence and takes the weapon.
+/// The knife: standing in something's face with a gun in hand, the attack
+/// button becomes a swipe. It costs nothing, so it is the panic button.
+pub fn melee(world: &mut World, pos: Vec2, aim: Vec2) {
+    let Some((dmg, reach)) = world
+        .query::<&Player>()
+        .iter(world)
+        .next()
+        .map(|p| (p.melee, MELEE_RANGE))
+    else {
+        return;
+    };
+    let hit: Vec<(Entity, Vec2)> = world
+        .query::<(Entity, &Enemy)>()
+        .iter(world)
+        .filter(|(_, enemy)| enemy.pos.distance(pos) <= reach + def(enemy.kind).radius)
+        .map(|(entity, enemy)| (entity, enemy.pos))
+        .collect();
+    for (entity, epos) in hit {
+        if let Ok(mut entity_ref) = world.get_entity_mut(entity)
+            && let Some(mut e) = entity_ref.get_mut::<Enemy>()
+        {
+            e.hp -= dmg;
+            e.hit_flash = 0.1;
+            e.push = (epos - pos).normalize_or_zero() * 260.0;
+        }
+    }
+    world
+        .resource_mut::<Pops>()
+        .bursts
+        .push((pos + aim * reach * 0.5, 0.2));
+    queue_sfx(world, SfxCue::Hit);
+}
+
+/// Whether something is close enough that the knife is the better answer.
+pub fn melee_target_in_reach(world: &mut World, pos: Vec2) -> bool {
+    world
+        .query::<&Enemy>()
+        .iter(world)
+        .any(|enemy| enemy.pos.distance(pos) <= MELEE_RANGE + def(enemy.kind).radius)
+}
+
+/// Coins, energy orbs, weapons and potions on the floor, and the chest that
+/// holds the room's real reward.
 pub fn pickups(world: &mut World) {
     if !world.resource::<RunState>().playing() {
         return;
@@ -320,32 +524,69 @@ pub fn pickups(world: &mut World) {
     let Some(ppos) = world.query::<&Player>().iter(world).next().map(|p| p.pos) else {
         return;
     };
-    let near: Vec<(Entity, Vec2, EssencePickup)> = world
-        .query::<(Entity, &Essence)>()
+
+    // The chest: walk into it and it opens.
+    let chests: Vec<(Entity, Vec2, bool)> = world
+        .query::<(Entity, &Chest)>()
         .iter(world)
-        .filter(|(_, essence)| essence.pos.distance(ppos) <= 40.0)
-        .map(|(entity, essence)| (entity, essence.pos, essence.pickup))
+        .map(|(entity, chest)| (entity, chest.pos, chest.opened))
+        .collect();
+    for (entity, at, opened) in chests {
+        if opened {
+            continue;
+        }
+        if at.distance(ppos) > 40.0 {
+            continue;
+        }
+        if let Ok(mut entity_ref) = world.get_entity_mut(entity)
+            && let Some(mut chest) = entity_ref.get_mut::<Chest>()
+        {
+            chest.opened = true;
+        }
+        let mut rng = super::rng::Rng::new((at.x * 13.0) as u64 ^ at.y as u64 ^ 0xC4E57);
+        super::rooms::open_chest(world, at, &mut rng);
+        queue_sfx(world, SfxCue::Chest);
+    }
+
+    let near: Vec<(Entity, Vec2, Pickup)> = world
+        .query::<(Entity, &Drop)>()
+        .iter(world)
+        .filter(|(_, drop)| drop.pos.distance(ppos) <= 38.0)
+        .map(|(entity, drop)| (entity, drop.pos, drop.pickup))
         .collect();
     for (entity, at, pickup) in near {
         world.entity_mut(entity).despawn();
         match pickup {
-            EssencePickup::Essence { amount } => {
-                world.resource_mut::<RunState>().essence += amount;
+            Pickup::Coin { amount } => {
+                world.resource_mut::<RunState>().coins += amount;
                 world
                     .resource_mut::<Pops>()
                     .list
                     .push((at, super::state::POP_LIFE * 0.5, amount));
                 queue_sfx(world, SfxCue::Pickup);
             }
-            EssencePickup::Weapon { id, tier, props } => {
-                weapons::grant(world, id, tier, props);
-            }
-            EssencePickup::Heart => {
+            Pickup::Energy { amount } => {
                 let mut q = world.query::<&mut Player>();
-                if let Some(mut player) = q.iter_mut(world).next()
-                    && player.hp < super::state::MAX_HP
-                {
-                    player.hp += 1;
+                if let Some(mut player) = q.iter_mut(world).next() {
+                    player.energy = (player.energy + amount as f32).min(player.energy_max());
+                }
+                queue_sfx(world, SfxCue::Pickup);
+            }
+            Pickup::Weapon(slot) => {
+                weapons::grant(world, slot);
+            }
+            Pickup::Heart => {
+                let mut q = world.query::<&mut Player>();
+                if let Some(mut player) = q.iter_mut(world).next() {
+                    player.hp = (player.hp + 1).min(player.max_hp);
+                    queue_sfx(world, SfxCue::Pickup);
+                }
+            }
+            Pickup::Potion { healing, energy } => {
+                let mut q = world.query::<&mut Player>();
+                if let Some(mut player) = q.iter_mut(world).next() {
+                    player.hp = (player.hp + healing).min(player.max_hp);
+                    player.energy = (player.energy + energy as f32).min(player.energy_max());
                     queue_sfx(world, SfxCue::Pickup);
                 }
             }
@@ -359,30 +600,33 @@ pub fn player_system(world: &mut World) {
         return;
     }
     let dt = world.resource::<repame_sim::SimTime>().delta_secs;
-    let mut input = *world.resource::<InputState>();
+    let mut input = *world.resource::<super::state::InputState>();
     let blocks = world.resource::<Arena>().blocks.clone();
     let Some(entity) = super::state::player_entity(world) else {
         return;
     };
-    let (pos, dash_t, dash_cd, dash_dir, speed, wake) = {
+    let (pos, dash_t, dash_cd, dash_dir, speed_mult, wake) = {
         let player = world.get::<Player>(entity).expect("player");
         (
             player.pos,
             player.dash_t,
             player.dash_cd,
             player.dash_dir,
-            super::state::PLAYER_SPEED * super::buffs::move_mult(player),
-            heroes::dash_wake(player.character),
+            buffs::move_mult(player),
+            super::heroes::dash_wake(player.character),
         )
     };
     if input.auto_aim && input.aim.length_squared() < 0.04 {
         input.aim = auto_aim(world, pos, input.dir);
     }
+    let frozen = status::player_held(world);
+    let poison_scale = status::player_move_scale(world);
 
     let mut pos = pos;
     if dash_t > 0.0 {
         pos += dash_dir * super::state::DASH_SPEED * dt;
     } else {
+        let speed = super::state::PLAYER_SPEED * speed_mult * poison_scale;
         pos += if input.dir.length() > 1.0 {
             input.dir.normalize_or_zero() * (speed * dt)
         } else {
@@ -391,7 +635,7 @@ pub fn player_system(world: &mut World) {
     }
     pos = push_out(pos, PLAYER_R, &blocks);
 
-    let dash_pressed = input.dash && dash_cd <= 0.0 && dash_t <= 0.0;
+    let dash_pressed = input.dash && dash_cd <= 0.0 && dash_t <= 0.0 && !frozen;
     let (dash_t, dash_cd, dash_dir) = if dash_pressed {
         let dir = if input.dir.length_squared() > 0.04 {
             input.dir.normalize_or_zero()
@@ -405,6 +649,7 @@ pub fn player_system(world: &mut World) {
         ((dash_t - dt).max(0.0), (dash_cd - dt).max(0.0), dash_dir)
     };
 
+    let melee_ready;
     {
         let mut q = world.query::<&mut Player>();
         let mut player = q.iter_mut(world).next().expect("player");
@@ -413,6 +658,10 @@ pub fn player_system(world: &mut World) {
         player.dash_cd = dash_cd;
         player.dash_dir = dash_dir;
         player.invuln = (player.invuln - dt).max(0.0);
+        melee_ready = player.melee_cd <= 0.0 && !frozen;
+    }
+    if input.swap {
+        weapons::swap(world);
     }
     if dash_pressed {
         if wake {
@@ -420,11 +669,21 @@ pub fn player_system(world: &mut World) {
         }
         queue_sfx(world, SfxCue::Dash);
     }
-    if input.firing && input.aim.length_squared() > 0.04 {
-        let mut rng = super::rng::Rng::new(0x5EED ^ world.resource::<RunState>().kills as u64);
-        super::weapons::fire(world, pos, input.aim.normalize_or_zero(), &mut rng);
+    if input.firing && !frozen {
+        // The attack button becomes a knife when something is in your face.
+        if melee_ready && melee_target_in_reach(world, pos) {
+            let mut q = world.query::<&mut Player>();
+            if let Some(mut player) = q.iter_mut(world).next() {
+                player.melee_cd = super::state::MELEE_COOLDOWN;
+            }
+            melee(world, pos, input.aim.normalize_or_zero());
+        } else if input.aim.length_squared() > 0.04 {
+            let mut rng = super::rng::Rng::new(0x5EED ^ world.resource::<RunState>().kills as u64);
+            weapons::fire(world, pos, input.aim.normalize_or_zero(), &mut rng);
+        }
     }
-    world.resource_mut::<InputState>().dash = false;
+    world.resource_mut::<super::state::InputState>().dash = false;
+    world.resource_mut::<super::state::InputState>().swap = false;
 }
 
 /// Auto-aim: the nearest enemy, or the nearest one inside the cone the stick
@@ -451,9 +710,24 @@ pub fn auto_aim(world: &mut World, from: Vec2, hint: Vec2) -> Vec2 {
     best.map(|(_, dir)| dir).unwrap_or(hint)
 }
 
-/// What is left on the room: the roster still to spawn plus everything alive.
-pub fn remaining(world: &mut World) -> u32 {
-    let queued = world.resource::<Arena>().queue.len() as u32;
-    let live = world.query::<&Enemy>().iter(world).count() as u32;
-    queued + live
+/// The body auto-aim would pick, so the view can ring it.
+pub fn auto_aim_target(world: &mut World, from: Vec2, hint: Vec2) -> Option<Vec2> {
+    let mut best: Option<(f32, Vec2)> = None;
+    let mut q = world.query::<&Enemy>();
+    for enemy in q.iter(world) {
+        let delta = enemy.pos - from;
+        let dist = delta.length();
+        if dist < 24.0 || dist > 620.0 {
+            continue;
+        }
+        if hint.length_squared() > 0.2
+            && delta.normalize_or_zero().dot(hint.normalize_or_zero()) < 0.1
+        {
+            continue;
+        }
+        if best.is_none_or(|(best_dist, _)| dist < best_dist) {
+            best = Some((dist, enemy.pos));
+        }
+    }
+    best.map(|(_, pos)| pos)
 }

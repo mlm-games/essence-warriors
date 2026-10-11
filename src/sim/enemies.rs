@@ -1,6 +1,7 @@
-//! Enemies: one archetype table, one AI system, one spawner that keeps the
-//! floor's population under the caps. Every dangerous action telegraphs first;
-//! the telegraph is the readability contract, not decoration.
+//! Enemies: one archetype table, one AI system, one spawner. Every archetype
+//! is a recognisable silhouette with one trick: the grunts shoot, the boars
+//! charge, the shamans split, the giants slam, the elite archer draws a laser
+//! before it looses. The telegraph is the readability contract.
 
 use bevy_ecs::prelude::*;
 use glam::Vec2;
@@ -8,150 +9,198 @@ use glam::Vec2;
 use super::arena::{self, Arena, push_out, spawn_edge};
 use super::rng::Rng;
 use super::state::{Bullet, POP_LIFE, Player, Pops, RunState, SfxCue, WORLD, queue_sfx};
+use super::status::{self, Status, Statuses};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnemyKind {
-    Wisp,
-    Mote,
-    Spitter,
-    Ram,
-    Bloom,
-    Weaver,
+    /// The basic shooter: stops, aims, fires once.
+    Grunt,
+    /// Charges in a straight line after a crouch.
+    Boar,
+    /// Fires three shots that split when they land.
+    Shaman,
+    /// Never moves. Throws a boomerang that comes back.
+    Cactus,
+    /// Never moves. Spits a fan of bubbles.
+    Flower,
+    /// Stomps and the floor spits back.
+    Giant,
+    /// Draws a thin line, then a fast arrow that knocks you down.
+    EliteArcher,
+    /// The three bosses.
     Kiln,
     Spire,
     King,
 }
+
+pub const GRUNT: &str = "GRUNT";
 
 #[derive(Clone, Copy, Debug)]
 pub struct EnemyDef {
     pub hp: f32,
     pub speed: f32,
     pub radius: f32,
+    /// Contact does not hurt by default: a body bumping you is not a threat,
+    /// a telegraphed attack is.
     pub contact: i32,
     pub essence: i32,
     pub telegraph: f32,
     pub shoot_period: f32,
     pub shot_speed: f32,
     pub shot_spread: u8,
+    pub shot_damage: f32,
     pub keep_away: f32,
     pub boss_shots: u8,
 }
 
-pub const DEFS: [EnemyDef; 9] = [
-    EnemyDef {
-        hp: 18.0,
-        speed: 128.0,
-        radius: 16.0,
-        contact: 1,
-        essence: 1,
-        telegraph: 0.0,
-        shoot_period: 0.0,
-        shot_speed: 0.0,
-        shot_spread: 0,
-        keep_away: 0.0,
-        boss_shots: 0,
-    },
+pub const DEFS: [EnemyDef; 10] = [
+    // Grunt
     EnemyDef {
         hp: 8.0,
-        speed: 182.0,
-        radius: 10.0,
-        contact: 1,
+        speed: 96.0,
+        radius: 15.0,
+        contact: 0,
         essence: 1,
-        telegraph: 0.0,
+        telegraph: 0.3,
+        shoot_period: 1.8,
+        shot_speed: 300.0,
+        shot_spread: 1,
+        shot_damage: 1.0,
+        keep_away: 230.0,
+        boss_shots: 0,
+    },
+    // Boar
+    EnemyDef {
+        hp: 10.0,
+        speed: 80.0,
+        radius: 18.0,
+        contact: 2,
+        essence: 1,
+        telegraph: 0.45,
         shoot_period: 0.0,
         shot_speed: 0.0,
         shot_spread: 0,
+        shot_damage: 2.0,
         keep_away: 0.0,
         boss_shots: 0,
     },
+    // Shaman
     EnemyDef {
-        hp: 26.0,
-        speed: 92.0,
-        radius: 18.0,
-        contact: 1,
+        hp: 15.0,
+        speed: 80.0,
+        radius: 17.0,
+        contact: 0,
         essence: 2,
         telegraph: 0.35,
-        shoot_period: 1.6,
-        shot_speed: 330.0,
-        shot_spread: 1,
-        keep_away: 210.0,
+        shoot_period: 2.4,
+        shot_speed: 250.0,
+        shot_spread: 3,
+        shot_damage: 1.0,
+        keep_away: 260.0,
         boss_shots: 0,
     },
+    // Cactus
     EnemyDef {
-        hp: 34.0,
-        speed: 108.0,
-        radius: 20.0,
-        contact: 1,
-        essence: 2,
-        telegraph: 0.4,
-        shoot_period: 0.0,
-        shot_speed: 0.0,
-        shot_spread: 0,
-        keep_away: 0.0,
-        boss_shots: 0,
-    },
-    EnemyDef {
-        hp: 30.0,
-        speed: 120.0,
-        radius: 19.0,
-        contact: 1,
-        essence: 2,
-        telegraph: 0.0,
-        shoot_period: 0.0,
-        shot_speed: 0.0,
-        shot_spread: 0,
-        keep_away: 0.0,
-        boss_shots: 0,
-    },
-    EnemyDef {
-        hp: 24.0,
-        speed: 150.0,
-        radius: 15.0,
-        contact: 1,
+        hp: 20.0,
+        speed: 0.0,
+        radius: 18.0,
+        contact: 0,
         essence: 2,
         telegraph: 0.3,
-        shoot_period: 2.2,
-        shot_speed: 300.0,
-        shot_spread: 3,
+        shoot_period: 2.6,
+        shot_speed: 260.0,
+        shot_spread: 1,
+        shot_damage: 1.0,
         keep_away: 0.0,
         boss_shots: 0,
     },
+    // Flower
     EnemyDef {
-        hp: 330.0,
+        hp: 8.0,
+        speed: 0.0,
+        radius: 15.0,
+        contact: 0,
+        essence: 1,
+        telegraph: 0.25,
+        shoot_period: 2.2,
+        shot_speed: 220.0,
+        shot_spread: 9,
+        shot_damage: 1.0,
+        keep_away: 0.0,
+        boss_shots: 0,
+    },
+    // Giant
+    EnemyDef {
+        hp: 40.0,
+        speed: 70.0,
+        radius: 28.0,
+        contact: 0,
+        essence: 3,
+        telegraph: 0.6,
+        shoot_period: 3.0,
+        shot_speed: 240.0,
+        shot_spread: 5,
+        shot_damage: 1.0,
+        keep_away: 0.0,
+        boss_shots: 0,
+    },
+    // Elite archer
+    EnemyDef {
+        hp: 12.0,
+        speed: 90.0,
+        radius: 15.0,
+        contact: 0,
+        essence: 2,
+        telegraph: 0.7,
+        shoot_period: 2.8,
+        shot_speed: 640.0,
+        shot_spread: 1,
+        shot_damage: 2.0,
+        keep_away: 300.0,
+        boss_shots: 0,
+    },
+    // Kiln
+    EnemyDef {
+        hp: 420.0,
         speed: 44.0,
-        radius: 52.0,
+        radius: 50.0,
         contact: 2,
         essence: 8,
         telegraph: 0.55,
-        shoot_period: 3.4,
+        shoot_period: 3.2,
         shot_speed: 250.0,
         shot_spread: 0,
+        shot_damage: 1.0,
         keep_away: 0.0,
         boss_shots: 12,
     },
+    // Spire
     EnemyDef {
-        hp: 540.0,
+        hp: 640.0,
         speed: 56.0,
-        radius: 54.0,
+        radius: 52.0,
         contact: 2,
         essence: 10,
         telegraph: 0.55,
-        shoot_period: 3.4,
+        shoot_period: 3.0,
         shot_speed: 250.0,
         shot_spread: 0,
+        shot_damage: 1.0,
         keep_away: 0.0,
         boss_shots: 16,
     },
+    // King
     EnemyDef {
-        hp: 780.0,
+        hp: 900.0,
         speed: 62.0,
-        radius: 62.0,
+        radius: 58.0,
         contact: 2,
         essence: 15,
         telegraph: 0.6,
-        shoot_period: 3.2,
+        shoot_period: 2.8,
         shot_speed: 260.0,
         shot_spread: 0,
+        shot_damage: 1.0,
         keep_away: 0.0,
         boss_shots: 18,
     },
@@ -165,6 +214,12 @@ pub fn is_boss(kind: EnemyKind) -> bool {
     matches!(kind, EnemyKind::Kiln | EnemyKind::Spire | EnemyKind::King)
 }
 
+/// A champion is the same silhouette in a purple shell, tougher and meaner.
+/// The source game uses them to make one room in a floor a real decision.
+pub fn is_champion(kind: EnemyKind) -> bool {
+    matches!(kind, EnemyKind::Grunt | EnemyKind::Boar | EnemyKind::Shaman)
+}
+
 pub const MAX_ENEMIES: usize = 24;
 pub const MAX_BULLETS: usize = 200;
 
@@ -172,49 +227,52 @@ pub const MAX_BULLETS: usize = 200;
 pub struct Enemy {
     pub kind: EnemyKind,
     pub pos: Vec2,
-    /// Movement for this tick, resolved against cover.
     pub vel: Vec2,
     pub hp: f32,
-    /// Health at spawn, so a boss knows when it is half dead.
     pub hp_max: f32,
-    /// Local clock for the behaviour loop.
+    /// Health at spawn, so a boss knows when it is half dead.
+    pub spawn_hp: f32,
+    /// Champion rooms get the purple shell and the extra health.
+    pub champion: bool,
     pub t: f32,
     pub teleg: f32,
     pub hit_flash: f32,
-    /// Behaviour phase, `Ram` only: 0 roam, 1 windup, 2 dash, 3 recover.
+    /// Behaviour phase: 0 idle, 1 windup, 2 commit, 3 recover.
     pub phase: u8,
     pub phase_t: f32,
     pub next_shot: f32,
     pub next_add: f32,
-    /// Loop-mode speed factor, baked in at spawn.
     pub speed_scale: f32,
-    /// Burning and slowed time left, and the burn's damage per second.
-    pub burn_t: f32,
-    pub burn_dps: f32,
-    pub slow_t: f32,
     /// Impulse carried from the last thing that hit it.
     pub push: Vec2,
+    /// Bosses enrage once and stay enraged.
+    pub enraged: bool,
+    /// Set on the half-health mark so the orb drops exactly once.
+    pub paid_out: bool,
 }
 
 impl Enemy {
     pub fn spawn(kind: EnemyKind, pos: Vec2, loop_: u32) -> Self {
+        Self::spawned(kind, pos, loop_, false)
+    }
+
+    pub fn spawned(kind: EnemyKind, pos: Vec2, loop_: u32, champion: bool) -> Self {
         let spec = def(kind);
         let scale = if is_boss(kind) {
             1.0
         } else {
             1.0 + 0.25 * loop_ as f32
         };
-        let speed_scale = if is_boss(kind) {
-            1.0
-        } else {
-            1.0 + 0.08 * loop_ as f32
-        };
+        let champion_scale = if champion && !is_boss(kind) { 2.5 } else { 1.0 };
+        let hp = spec.hp * scale * champion_scale;
         Self {
             kind,
             pos,
             vel: Vec2::ZERO,
-            hp: spec.hp * scale,
-            hp_max: spec.hp * scale,
+            hp,
+            hp_max: hp,
+            spawn_hp: hp,
+            champion,
             t: 0.0,
             teleg: 0.0,
             hit_flash: 0.0,
@@ -222,11 +280,109 @@ impl Enemy {
             phase_t: 0.0,
             next_shot: 0.0,
             next_add: 0.0,
-            speed_scale,
-            burn_t: 0.0,
-            burn_dps: 0.0,
-            slow_t: 0.0,
+            speed_scale: if is_boss(kind) {
+                1.0
+            } else {
+                1.0 + 0.08 * loop_ as f32
+            },
             push: Vec2::ZERO,
+            enraged: false,
+            paid_out: false,
+        }
+    }
+}
+
+/// Attach the status component an enemy carries. Every body has one; the table
+/// decides what bites it.
+pub fn spawn_enemy(world: &mut World, enemy: Enemy) -> Entity {
+    world.spawn((enemy, Statuses::default())).id()
+}
+
+/// Put a status on one body, scaled down hard on a boss.
+pub fn apply_status(world: &mut World, entity: Entity, status: Status) {
+    let Ok(mut entity_ref) = world.get_entity_mut(entity) else {
+        return;
+    };
+    let boss = entity_ref
+        .get::<Enemy>()
+        .map(|enemy| is_boss(enemy.kind))
+        .unwrap_or(false);
+    let enraged = entity_ref
+        .get::<Enemy>()
+        .map(|enemy| enemy.enraged)
+        .unwrap_or(false);
+    let scale = if boss {
+        if enraged { 0.2 } else { 0.5 }
+    } else {
+        1.0
+    };
+    let Some(mut statuses) = entity_ref.get_mut::<Statuses>() else {
+        return;
+    };
+    match status {
+        Status::Burn => statuses.burn_t = statuses.burn_t.max(status::ENEMY_BURN_TICK * scale),
+        Status::Freeze => statuses.freeze_t = statuses.freeze_t.max(status::ENEMY_FREEZE_T * scale),
+        Status::Poison => statuses.poison_t = statuses.poison_t.max(status::ENEMY_POISON_T * scale),
+        Status::Stun => statuses.stun_t = statuses.stun_t.max(status::ENEMY_STUN_T * scale),
+        Status::Electrify => statuses.shock_t = status::ENEMY_SHOCK_T * scale,
+        Status::Vulnerable => statuses.weak_t = 6.0,
+    }
+}
+
+/// Statuses tick on enemies: burn and poison hurt, freeze and stun stop the
+/// body, shock makes everything else land harder.
+fn enemy_status(world: &mut World, dt: f32) {
+    let bosses: Vec<(Entity, Vec2)> = world
+        .query::<(Entity, &Enemy)>()
+        .iter(world)
+        .map(|(entity, enemy)| (entity, enemy.pos))
+        .collect();
+    for (entity, pos) in bosses {
+        let Ok(mut entity_ref) = world.get_entity_mut(entity) else {
+            continue;
+        };
+        let burn_dps = entity_ref
+            .get::<Statuses>()
+            .map(|statuses| statuses.burn_t > 0.0)
+            .unwrap_or(false);
+        let poison_dps = entity_ref
+            .get::<Statuses>()
+            .map(|statuses| statuses.poison_t > 0.0)
+            .unwrap_or(false);
+        let shocked = entity_ref
+            .get::<Statuses>()
+            .map(|statuses| statuses.shock_t > 0.0)
+            .unwrap_or(false);
+        let Some(mut statuses) = entity_ref.get_mut::<Statuses>() else {
+            continue;
+        };
+        statuses.tick += dt;
+        statuses.burn_t = (statuses.burn_t - dt).max(0.0);
+        statuses.poison_t = (statuses.poison_t - dt).max(0.0);
+        statuses.freeze_t = (statuses.freeze_t - dt).max(0.0);
+        statuses.stun_t = (statuses.stun_t - dt).max(0.0);
+        statuses.shock_t = (statuses.shock_t - dt).max(0.0);
+        statuses.weak_t = (statuses.weak_t - dt).max(0.0);
+        let half = statuses.tick >= 0.5;
+        let hurt = if half && burn_dps {
+            3.0
+        } else if half && poison_dps {
+            2.0
+        } else {
+            0.0
+        };
+        if half {
+            statuses.tick -= 0.5;
+        }
+        if hurt > 0.0
+            && let Ok(mut again) = world.get_entity_mut(entity)
+            && let Some(mut enemy) = again.get_mut::<Enemy>()
+        {
+            enemy.hp -= hurt;
+            enemy.hit_flash = enemy.hit_flash.max(0.06);
+        }
+        if shocked {
+            super::status::electrify_chains(world, pos);
         }
     }
 }
@@ -238,6 +394,7 @@ pub fn ai(world: &mut World) {
         return;
     }
     let dt = world.resource::<repame_sim::SimTime>().delta_secs;
+    enemy_status(world, dt);
     let player = world
         .query::<&Player>()
         .iter(world)
@@ -258,68 +415,94 @@ pub fn ai(world: &mut World) {
         phase_t: f32,
         next_shot: f32,
         next_add: f32,
-        burn_t: f32,
-        slow_t: f32,
         push: Vec2,
+        enraged: bool,
+        paid_out: bool,
     }
     let mut steps: Vec<Step> = Vec::new();
     let mut shots: Vec<Bullet> = Vec::new();
-    let mut adds: Vec<(EnemyKind, Vec2)> = Vec::new();
+    let mut adds: Vec<(EnemyKind, Vec2, bool)> = Vec::new();
+
+    let held: Vec<(Entity, bool)> = world
+        .query::<(Entity, &Statuses)>()
+        .iter(world)
+        .map(|(entity, statuses)| (entity, statuses.held()))
+        .collect();
 
     let mut q = world.query::<(Entity, &Enemy)>();
     for (entity, enemy) in q.iter(world) {
+        let held = held
+            .iter()
+            .find(|(id, _)| *id == entity)
+            .map(|(_, held)| *held)
+            .unwrap_or(false);
         let spec = def(enemy.kind);
         let to_player = player - enemy.pos;
         let dist = to_player.length().max(1.0);
         let dir = to_player / dist;
-        let slow = if enemy.slow_t > 0.0 { 0.55 } else { 1.0 };
-        let speed = spec.speed * enemy.speed_scale * slow;
+        let speed = if held {
+            0.0
+        } else {
+            spec.speed * enemy.speed_scale
+        };
         let mut teleg = 0.0f32;
         let mut phase = enemy.phase;
         let mut phase_t = enemy.phase_t + dt;
         let mut next_shot = enemy.next_shot - dt;
         let mut next_add = enemy.next_add - dt;
+        let mut enraged = enemy.enraged;
+        let paid_out = enemy.paid_out;
+
+        // A boss past half health steps up for good: faster volleys, more
+        // shots, quicker status recovery, and it pays out energy as it goes.
+        if is_boss(enemy.kind) && !enemy.enraged && enemy.hp <= enemy.spawn_hp * 0.5 {
+            enraged = true;
+        }
+
         enemy_bullet(
             enemy,
             spec,
             dt,
             dir,
             dist,
-            speed,
             &mut teleg,
             &mut phase,
             &mut phase_t,
             &mut next_shot,
             &mut next_add,
+            enraged,
             &mut shots,
             &mut adds,
             &mut rng,
         );
+
         let mut vel = match enemy.kind {
-            EnemyKind::Wisp | EnemyKind::Mote => dir * speed,
-            EnemyKind::Bloom => dir * speed,
-            EnemyKind::Spitter => {
+            EnemyKind::Boar => match phase {
+                1 => Vec2::ZERO,
+                2 => dir * 540.0,
+                _ => dir * speed,
+            },
+            EnemyKind::Grunt | EnemyKind::Shaman | EnemyKind::EliteArcher => {
+                // Shooters hold a ring at their range and strafe a little.
+                let tangent = Vec2::new(-dir.y, dir.x);
                 if dist > spec.keep_away {
                     dir * speed
-                } else if dist < spec.keep_away - 60.0 {
+                } else if dist < spec.keep_away - 70.0 {
                     -dir * speed
+                } else {
+                    tangent * speed * 0.5
+                }
+            }
+            EnemyKind::Giant => {
+                if dist > 220.0 {
+                    dir * speed
                 } else {
                     Vec2::ZERO
                 }
             }
-            EnemyKind::Weaver => {
-                let tangent = Vec2::new(-dir.y, dir.x);
-                let push = if dist > 300.0 { dir } else { -dir };
-                (tangent * 0.8 + push * 0.6) * speed
-            }
-            EnemyKind::Ram => match phase {
-                1 => Vec2::ZERO,
-                2 => dir * 580.0,
-                _ => dir * speed,
-            },
             _ => Vec2::ZERO,
         };
-        if phase == 1 {
+        if phase == 1 || held {
             vel = Vec2::ZERO;
         }
         vel += enemy.push;
@@ -334,12 +517,13 @@ pub fn ai(world: &mut World) {
             phase_t,
             next_shot,
             next_add,
-            burn_t: (enemy.burn_t - dt).max(0.0),
-            slow_t: (enemy.slow_t - dt).max(0.0),
             push: enemy.push * (1.0 - 6.0 * dt).max(0.0),
+            enraged,
+            paid_out,
         });
     }
 
+    let mut enraged_now = false;
     for step in steps {
         if let Ok(mut entity) = world.get_entity_mut(step.entity)
             && let Some(mut e) = entity.get_mut::<Enemy>()
@@ -351,29 +535,33 @@ pub fn ai(world: &mut World) {
             e.phase_t = step.phase_t;
             e.next_shot = step.next_shot.max(0.0);
             e.next_add = step.next_add.max(0.0);
+            e.push = step.push;
             e.t += dt;
             e.hit_flash = (e.hit_flash - dt).max(0.0);
-            e.burn_t = step.burn_t;
-            e.slow_t = step.slow_t;
-            e.push = step.push;
-            if e.burn_t > 0.0 {
-                e.hp -= e.burn_dps * dt;
-                e.hit_flash = e.hit_flash.max(0.05);
+            if step.enraged && !e.enraged {
+                e.enraged = true;
+                enraged_now = true;
             }
+            e.paid_out = step.paid_out;
         }
+    }
+    if enraged_now {
+        queue_sfx(world, SfxCue::Boss);
     }
     for shot in shots {
         if world.query::<&Bullet>().iter(world).count() < MAX_BULLETS {
             world.spawn(shot);
         }
     }
-    for (kind, at) in adds {
-        world.spawn(Enemy::spawn(kind, at, world.resource::<RunState>().loop_));
+    for (kind, at, champion) in adds {
+        spawn_enemy(
+            world,
+            Enemy::spawned(kind, at, world.resource::<RunState>().loop_, champion),
+        );
     }
 }
 
-/// The timed part of a behaviour: telegraphs, shots and adds. Shared by the
-/// shooters and the bosses, so a new archetype buys one row in `DEFS`.
+/// The timed part of a behaviour: telegraphs, shots and adds.
 #[allow(clippy::too_many_arguments)]
 fn enemy_bullet(
     enemy: &Enemy,
@@ -381,18 +569,18 @@ fn enemy_bullet(
     dt: f32,
     dir: Vec2,
     dist: f32,
-    _speed: f32,
     teleg: &mut f32,
     phase: &mut u8,
     phase_t: &mut f32,
     next_shot: &mut f32,
     next_add: &mut f32,
+    enraged: bool,
     shots: &mut Vec<Bullet>,
-    adds: &mut Vec<(EnemyKind, Vec2)>,
+    adds: &mut Vec<(EnemyKind, Vec2, bool)>,
     rng: &mut Rng,
 ) {
-    if enemy.kind == EnemyKind::Ram {
-        if *phase == 0 && dist < 340.0 && enemy.t > 0.6 {
+    if enemy.kind == EnemyKind::Boar {
+        if *phase == 0 && dist < 320.0 && enemy.t > 0.6 {
             *phase = 1;
             *phase_t = 0.0;
         }
@@ -424,16 +612,13 @@ fn enemy_bullet(
         return;
     }
 
-    // A boss past half health steps up: the volleys come faster and the adds
-    // come sooner, so the last third of a fight is not the same fight again.
-    let enraged = is_boss(enemy.kind) && enemy.hp < enemy.hp_max * 0.5;
     let period = spec.shoot_period * if enraged { 0.62 } else { 1.0 };
     if period <= 0.0 {
         return;
     }
     // Windup covers the first slice of the loop, then the shot, then cooldown.
     let looped = (enemy.t % period) / period;
-    let telegraph = spec.telegraph / period;
+    let telegraph = (spec.telegraph / period).min(0.9);
     *teleg = if looped < telegraph {
         spec.telegraph
     } else {
@@ -444,46 +629,60 @@ fn enemy_bullet(
     }
     *next_shot = period;
     let spread = if spec.shot_spread == 0 {
-        spec.boss_shots
+        spec.boss_shots + if enraged { 4 } else { 0 }
     } else {
         spec.shot_spread
     };
-    let extra = if enraged { 2 } else { 0 };
+    let speed = spec.shot_speed * if enraged { 1.25 } else { 1.0 };
     for i in 0..spread {
         let angle = if spread == 1 {
             0.0
-        } else if is_boss(enemy.kind) {
+        } else if is_boss(enemy.kind) || enemy.kind == EnemyKind::Flower {
+            // Rings go all the way around; a boss's volley and a flower's
+            // bubbles are the same shape for different reasons.
             std::f32::consts::TAU * i as f32 / spread as f32
         } else {
-            (i as f32 - (spread as f32 - 1.0) / 2.0) * 0.22
+            (i as f32 - (spread as f32 - 1.0) * 0.5) * 0.2
         };
-        let (sin, cos) = angle.sin_cos();
-        let shot = Vec2::new(dir.x * cos - dir.y * sin, dir.x * sin + dir.y * cos);
-        shots.push(
-            Bullet::shot(
-                enemy.pos + shot * spec.radius,
-                shot * spec.shot_speed,
-                2.6,
-                1.0,
-                6.0,
-                false,
-            )
-            .knock(90.0),
+        let shot = rotate(dir, angle);
+        let mut bullet = Bullet::shot(
+            enemy.pos + shot * spec.radius,
+            shot * speed,
+            2.6,
+            spec.shot_damage,
+            6.0,
+            false,
         );
+        match enemy.kind {
+            // A boomerang comes back.
+            EnemyKind::Cactus => {
+                bullet.homing = 0.6;
+            }
+            // A shaman's shot splits on impact.
+            EnemyKind::Shaman => {
+                bullet.aoe = 40.0;
+            }
+            // The giant's clumps burst where they land.
+            EnemyKind::Giant => {
+                bullet.aoe = 54.0;
+            }
+            // The elite archer's arrow hits like a truck.
+            EnemyKind::EliteArcher => {
+                bullet.knock = 420.0;
+            }
+            _ => {}
+        }
+        shots.push(bullet);
     }
     if is_boss(enemy.kind) {
-        // Aimed volleys alongside the ring, and a pair of adds on every other
-        // burst, so the arena never clears while the boss lives.
-        for i in 0..(5 + extra) {
-            let spread = (i as f32 - (4.0 + extra as f32) * 0.5) * 0.16;
-            let (sin, cos) = spread.sin_cos();
-            let shot = Vec2::new(dir.x * cos - dir.y * sin, dir.x * sin + dir.y * cos);
+        for i in 0..(5 + if enraged { 2 } else { 0 }) {
+            let shot = rotate(dir, (i as f32 - 2.0) * 0.16);
             shots.push(
                 Bullet::shot(
                     enemy.pos + shot * spec.radius,
-                    shot * (spec.shot_speed + 90.0),
+                    shot * (speed + 90.0),
                     2.6,
-                    1.0,
+                    spec.shot_damage,
                     6.0,
                     false,
                 )
@@ -491,7 +690,7 @@ fn enemy_bullet(
             );
         }
         if *next_add <= 0.0 {
-            *next_add = period * (if enraged { 1.4 } else { 2.0 });
+            *next_add = period * 2.0;
             for _ in 0..2 {
                 let jitter = Vec2::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0));
                 let at = (enemy.pos - dir * (spec.radius + 40.0) + jitter * 40.0).clamp(
@@ -500,19 +699,25 @@ fn enemy_bullet(
                 );
                 adds.push((
                     if enemy.kind == EnemyKind::King {
-                        EnemyKind::Ram
+                        EnemyKind::Boar
                     } else {
-                        EnemyKind::Wisp
+                        EnemyKind::Grunt
                     },
                     at,
+                    false,
                 ));
             }
         }
     }
 }
 
+fn rotate(dir: Vec2, radians: f32) -> Vec2 {
+    let (sin, cos) = radians.sin_cos();
+    Vec2::new(dir.x * cos - dir.y * sin, dir.x * sin + dir.y * cos)
+}
+
 /// Keep the floor populated: one enemy at a time from the queue, gated by the
-/// live cap and a spawn interval, so a floor never dumps its roster at once.
+/// live cap and a spawn interval, so a room never dumps its roster at once.
 pub fn spawner(world: &mut World) {
     if !world.resource::<RunState>().playing() {
         return;
@@ -536,12 +741,13 @@ pub fn spawner(world: &mut World) {
     }
     let kind = queue[0];
     let mut rng = Rng::new(world.resource::<RunState>().floor as u64 * 104729 + live as u64);
+    let champion = arena::is_champion_room(floor);
     let pos = if is_boss(kind) {
         Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.34)
     } else {
         spawn_edge(&mut rng)
     };
-    world.spawn(Enemy::spawn(kind, pos, loop_));
+    spawn_enemy(world, Enemy::spawned(kind, pos, loop_, champion));
     let mut arena = world.resource_mut::<Arena>();
     arena.queue = queue;
     arena.queue.remove(0);
@@ -556,13 +762,13 @@ pub fn count(world: &mut World) {
     world.resource_mut::<RunState>().remaining = queued + live;
 }
 
-/// Death bookkeeping: essence, a pop, the splitter's children, the boss flag.
+/// Death bookkeeping: coins, energy, a pop, the splitter's children.
 pub fn deaths(world: &mut World) {
-    let dead: Vec<(Entity, EnemyKind, Vec2)> = world
+    let dead: Vec<(Entity, EnemyKind, Vec2, bool)> = world
         .query::<(Entity, &Enemy)>()
         .iter(world)
         .filter(|(_, enemy)| enemy.hp <= 0.0)
-        .map(|(entity, enemy)| (entity, enemy.kind, enemy.pos))
+        .map(|(entity, enemy)| (entity, enemy.kind, enemy.pos, enemy.champion))
         .collect();
     if dead.is_empty() {
         return;
@@ -571,13 +777,13 @@ pub fn deaths(world: &mut World) {
     let kills = world.resource::<RunState>().kills as u64;
     let character = world.resource::<RunState>().character;
     let mut rng = Rng::new(0xD20D5 ^ kills.wrapping_mul(7919));
-    let (essence_mult, kill_energy) = world
-        .query::<&Player>()
-        .iter(world)
-        .next()
-        .map(|player| (super::weapons::essence_mult(player), 0.0))
-        .unwrap_or((1.0, super::heroes::kill_energy(character)));
-    for (entity, kind, at) in dead {
+    let mut gold_mult = 1.0;
+    if let Some(player) = world.query::<&Player>().iter(world).next()
+        && super::buffs::has(player, super::buffs::BuffId::Cascade)
+    {
+        gold_mult = 1.5;
+    }
+    for (entity, kind, at, champion) in dead {
         world.entity_mut(entity).despawn();
         let spec = def(kind);
         queue_sfx(
@@ -588,51 +794,59 @@ pub fn deaths(world: &mut World) {
                 SfxCue::Hit
             },
         );
-        let amount = ((spec.essence as f32 * essence_mult).round() as i32).max(1);
+        let coins = (spec.essence as f32 * gold_mult * if champion { 2.0 } else { 1.0 }) as i32;
         {
             let mut run = world.resource_mut::<RunState>();
-            run.essence += amount;
+            run.coins += coins;
+            run.essence += 1;
             if is_boss(kind) {
                 run.boss_down = true;
             } else {
                 run.kills += 1;
             }
         }
-        if kill_energy > 0.0 {
+        // A kill feeds the weapon back for the characters whose whole kit is
+        // not running dry.
+        let energy = super::heroes::kill_energy(character);
+        if energy > 0.0 {
             let mut q = world.query::<&mut Player>();
             if let Some(mut player) = q.iter_mut(world).next() {
-                let gun = super::weapons::def(player.weapon);
-                player.energy = (player.energy + kill_energy).min(gun.energy_max);
+                player.energy = (player.energy + energy).min(player.energy_max());
             }
         }
-        let weapon = if is_boss(kind) || rng.randf() < 0.10 {
-            let held = world
-                .query::<&Player>()
-                .iter(world)
-                .next()
-                .map(|p| p.weapon)
-                .unwrap_or(super::weapons::WeaponId::Sparks);
-            let (id, tier, props) = super::weapons::roll(&mut rng, held);
-            Some(super::state::EssencePickup::Weapon { id, tier, props })
-        } else if rng.randf() < 0.10 {
-            Some(super::state::EssencePickup::Heart)
-        } else {
-            None
-        };
-        world.spawn(super::state::Essence {
+        // Enemies drop coins, and a small chance of an orb. Energy is the
+        // scarce thing, so it comes mostly from chests.
+        world.spawn(super::state::Drop {
             pos: at,
             bob: at.x * 0.01,
-            pickup: weapon.unwrap_or(super::state::EssencePickup::Essence { amount }),
+            pickup: super::state::Pickup::Coin { amount: coins },
         });
-        if kind == EnemyKind::Bloom {
-            for i in 0..2 {
-                let offset = Vec2::new(if i == 0 { -16.0 } else { 16.0 }, -12.0);
-                world.spawn(Enemy::spawn(EnemyKind::Mote, at + offset, loop_));
+        let orb_chance = if is_boss(kind) { 1.0 } else { 0.12 };
+        if rng.randf() < orb_chance {
+            world.spawn(super::state::Drop {
+                pos: at + Vec2::new(14.0, 0.0),
+                bob: 0.0,
+                pickup: super::state::Pickup::Energy { amount: 8 },
+            });
+        }
+        if kind == EnemyKind::Shaman {
+            // The shaman's stars burst into three smaller ones.
+            for i in 0..3 {
+                let angle = std::f32::consts::TAU * i as f32 / 3.0;
+                spawn_enemy(
+                    world,
+                    Enemy::spawned(
+                        EnemyKind::Grunt,
+                        at + Vec2::new(angle.cos(), angle.sin()) * 20.0,
+                        loop_,
+                        false,
+                    ),
+                );
             }
         }
         world
             .resource_mut::<Pops>()
             .list
-            .push((at, POP_LIFE, amount));
+            .push((at, POP_LIFE, coins));
     }
 }

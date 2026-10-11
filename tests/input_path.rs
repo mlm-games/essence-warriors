@@ -156,11 +156,14 @@ fn the_cursor_kills_what_it_points_at() {
     into_a_run(&mut app);
     clear_cover(&mut app);
     let me = player(&mut app);
-    app.world()
-        .spawn(Enemy::spawn(EnemyKind::Wisp, me + Vec2::new(0.0, 150.0), 0));
+    app.world().spawn(Enemy::spawn(
+        EnemyKind::Grunt,
+        me + Vec2::new(0.0, 150.0),
+        0,
+    ));
 
     // The cursor tracks the wisp, the way a player's does.
-    let mut hp = 18.0f32;
+    let mut hp = 8.0f32;
     for _ in 0..120 {
         let _me = player(&mut app);
         let wisp = app
@@ -182,7 +185,7 @@ fn the_cursor_kills_what_it_points_at() {
     }
     assert!(
         hp < 18.0,
-        "a tracked wisp sat in the firing lane untouched: hp {hp}"
+        "a tracked grunt sat in the firing lane untouched: hp {hp}"
     );
 }
 

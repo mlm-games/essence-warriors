@@ -1,112 +1,152 @@
-//! Floor buffs: one of two slots, so a run's build is legible from the HUD
-//! and never a stat screen. The table is data; every effect is a multiplier
-//! some other system already reads.
+//! Buffs: seven slots, a whole run, offered three at a time at the buff rooms.
+//! The set is data, so the cards, the HUD and the damage model all read the
+//! same numbers, and a build emerges from choices instead of a stat screen.
 
 use bevy_ecs::prelude::*;
-use serde::{Deserialize, Serialize};
 
-use super::state::{Player, SfxCue, queue_sfx};
+use super::state::{BUFF_SLOTS, Player, SfxCue, queue_sfx};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BuffId {
+    /// More hearts.
+    Vitality,
+    /// More armor, and more of it to come back.
+    Ironclad,
+    /// More energy. The most valuable thing in the game.
+    ManaMight,
+    /// Crit on everything.
+    Keen,
+    /// Crit rounds punch through.
+    PiercingCrit,
+    /// Faster.
+    Swiftfoot,
+    /// Shots burn.
+    Scorch,
+    /// Shots freeze.
+    Frost,
+    /// Shots poison.
+    Venom,
+    /// One more round per pull.
+    Barrel,
+    /// One more pierce.
+    Drill,
+    /// Damage.
     Might,
-    Swift,
-    Volley,
-    Pierce,
-    Aegis,
-    Fleet,
-    Greed,
+    /// Attack speed.
+    Rapid,
+    /// Skill cooldowns tick down faster.
+    Cooldown,
+    /// Armor comes back the moment it is gone.
+    Resilience,
+    /// Critting is worth something.
+    Vengeance,
+    /// A shot that kills pops.
+    Cascade,
+    /// Damage taken is less.
+    Ward,
+    /// Energy comes back, slowly, because someone has to break the rule.
+    Ember,
 }
 
-pub const ALL: [BuffId; 7] = [
+pub const ALL: [BuffId; 18] = [
+    BuffId::Vitality,
+    BuffId::Ironclad,
+    BuffId::ManaMight,
+    BuffId::Keen,
+    BuffId::PiercingCrit,
+    BuffId::Swiftfoot,
+    BuffId::Scorch,
+    BuffId::Frost,
+    BuffId::Venom,
+    BuffId::Barrel,
+    BuffId::Drill,
     BuffId::Might,
-    BuffId::Swift,
-    BuffId::Volley,
-    BuffId::Pierce,
-    BuffId::Aegis,
-    BuffId::Fleet,
-    BuffId::Greed,
+    BuffId::Rapid,
+    BuffId::Cooldown,
+    BuffId::Resilience,
+    BuffId::Vengeance,
+    BuffId::Cascade,
+    BuffId::Ward,
 ];
-
-/// Two at a time. A third replaces the older one, never stacks.
-pub const SLOTS: usize = 2;
 
 impl BuffId {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Vitality => "VITALITY",
+            Self::Ironclad => "IRONCLAD",
+            Self::ManaMight => "MANA MIGHT",
+            Self::Keen => "KEEN",
+            Self::PiercingCrit => "PIERCING CRIT",
+            Self::Swiftfoot => "SWIFTFOOT",
+            Self::Scorch => "SCORCH",
+            Self::Frost => "FROST",
+            Self::Venom => "VENOM",
+            Self::Barrel => "BARREL",
+            Self::Drill => "DRILL",
             Self::Might => "MIGHT",
-            Self::Swift => "SWIFT",
-            Self::Volley => "VOLLEY",
-            Self::Pierce => "PIERCE",
-            Self::Aegis => "AEGIS",
-            Self::Fleet => "FLEET",
-            Self::Greed => "GREED",
+            Self::Rapid => "RAPID",
+            Self::Cooldown => "COOLDOWN",
+            Self::Resilience => "RESILIENCE",
+            Self::Vengeance => "VENGEANCE",
+            Self::Cascade => "CASCADE",
+            Self::Ward => "WARD",
+            Self::Ember => "EMBER",
+        }
+    }
+
+    pub fn blurb(self) -> &'static str {
+        match self {
+            Self::Vitality => "+2 max hearts",
+            Self::Ironclad => "+2 max armor",
+            Self::ManaMight => "+60 max energy",
+            Self::Keen => "+12% crit",
+            Self::PiercingCrit => "Critical shots punch through",
+            Self::Swiftfoot => "+15% move speed",
+            Self::Scorch => "Your shots burn",
+            Self::Frost => "Your shots freeze",
+            Self::Venom => "Your shots poison",
+            Self::Barrel => "+1 shot per pull",
+            Self::Drill => "+1 pierce",
+            Self::Might => "+25% damage",
+            Self::Rapid => "+20% attack speed",
+            Self::Cooldown => "Skills recharge faster",
+            Self::Resilience => "Armor returns at once",
+            Self::Vengeance => "Crits heal you",
+            Self::Cascade => "Kills blow up",
+            Self::Ward => "-1 damage taken",
+            Self::Ember => "Energy trickles back",
         }
     }
 }
 
-pub fn from_index(index: u8) -> Option<BuffId> {
-    ALL.get(index as usize).copied()
-}
-
-pub fn def(id: BuffId) -> &'static BuffDef {
-    &DEFS[id as usize]
-}
-
-pub struct BuffDef {
-    pub id: BuffId,
-    pub blurb: &'static str,
-}
-
-pub const DEFS: [BuffDef; 7] = [
-    BuffDef {
-        id: BuffId::Might,
-        blurb: "+35% damage",
-    },
-    BuffDef {
-        id: BuffId::Swift,
-        blurb: "-22% fire period",
-    },
-    BuffDef {
-        id: BuffId::Volley,
-        blurb: "+2 shots per pull",
-    },
-    BuffDef {
-        id: BuffId::Pierce,
-        blurb: "+1 pierce",
-    },
-    BuffDef {
-        id: BuffId::Aegis,
-        blurb: "+1 block",
-    },
-    BuffDef {
-        id: BuffId::Fleet,
-        blurb: "+18% move speed",
-    },
-    BuffDef {
-        id: BuffId::Greed,
-        blurb: "+60% essence",
-    },
-];
-
-/// Take the buff. Taking one already held refreshes nothing and says so by
-/// leaving the slot alone.
+/// Take the buff into the first free slot. Taking one already held is a no-op,
+/// and a full hand simply takes the offer anyway: a choice you did not want is
+/// better than no choice.
 pub fn apply(world: &mut World, id: BuffId) {
     let taken = {
         let mut q = world.query::<&mut Player>();
         let Some(mut player) = q.iter_mut(world).next() else {
             return;
         };
-        if player.buffs.iter().flatten().any(|held| *held == id) {
+        if player.has(id) {
             false
         } else {
             match player.buffs.iter().position(|slot| slot.is_none()) {
                 Some(slot) => player.buffs[slot] = Some(id),
                 None => player.buffs[0] = Some(id),
             }
-            if id == BuffId::Aegis {
-                player.shield += 1;
+            match id {
+                BuffId::Vitality => {
+                    player.max_hp += 2;
+                    player.hp += 2;
+                }
+                BuffId::Ironclad => {
+                    player.max_armor += 2;
+                    player.armor += 2;
+                }
+                BuffId::ManaMight => player.energy += 60.0,
+                _ => {}
             }
             true
         }
@@ -116,42 +156,168 @@ pub fn apply(world: &mut World, id: BuffId) {
     }
 }
 
+/// The three on offer, drawn without repeats from what the run is not already
+/// carrying, so an offer is never three of the same idea.
+pub fn offer(world: &mut World, seed: u64) -> [Option<BuffId>; 3] {
+    let held: Vec<BuffId> = world
+        .query::<&Player>()
+        .iter(world)
+        .next()
+        .map(|player| player.buffs.iter().flatten().copied().collect())
+        .unwrap_or_default();
+    let pool: Vec<BuffId> = ALL.into_iter().filter(|id| !held.contains(id)).collect();
+    let mut out = [None; 3];
+    if pool.is_empty() {
+        return out;
+    }
+    let mut rng = super::rng::Rng::new(seed);
+    let mut bag = pool;
+    for slot in out.iter_mut() {
+        let index = (rng.randf() * bag.len() as f32) as usize % bag.len();
+        *slot = Some(bag.remove(index));
+    }
+    out
+}
+
+/// Cooldown reduction, in the same shape the source game uses: the reduction
+/// approaches a third no matter how much is stacked.
+pub fn cooldown_scale(world: &mut World) -> f32 {
+    let cdr = stacks(world, BuffId::Cooldown) as f32 * 25.0;
+    1.0 - cdr / (cdr + 100.0)
+}
+
+fn stacks(world: &mut World, id: BuffId) -> usize {
+    world
+        .query::<&Player>()
+        .iter(world)
+        .next()
+        .map(|player| {
+            player
+                .buffs
+                .iter()
+                .flatten()
+                .filter(|held| **held == id)
+                .count()
+        })
+        .unwrap_or(0)
+}
+
 pub fn has(player: &Player, id: BuffId) -> bool {
-    player.buffs.iter().flatten().any(|held| *held == id)
+    player.has(id)
 }
 
 pub fn damage_mult(player: &Player) -> f32 {
-    if has(player, BuffId::Might) {
-        1.35
-    } else {
-        1.0
-    }
+    1.0 + 0.25
+        * player
+            .buffs
+            .iter()
+            .flatten()
+            .filter(|buff| **buff == BuffId::Might)
+            .count() as f32
 }
 
 pub fn period_mult(player: &Player) -> f32 {
-    if has(player, BuffId::Swift) {
-        0.78
-    } else {
-        1.0
-    }
-}
-
-pub fn pellet_bonus(player: &Player) -> u8 {
-    if has(player, BuffId::Volley) { 2 } else { 0 }
-}
-
-pub fn pierce_bonus(player: &Player) -> i32 {
-    if has(player, BuffId::Pierce) { 1 } else { 0 }
+    let rapid = player
+        .buffs
+        .iter()
+        .flatten()
+        .filter(|buff| **buff == BuffId::Rapid)
+        .count() as f32;
+    1.0 / (1.0 + 0.20 * rapid)
 }
 
 pub fn move_mult(player: &Player) -> f32 {
-    if has(player, BuffId::Fleet) {
-        1.18
+    1.0 + 0.15
+        * player
+            .buffs
+            .iter()
+            .flatten()
+            .filter(|buff| **buff == BuffId::Swiftfoot)
+            .count() as f32
+}
+
+pub fn crit_bonus(player: &Player) -> f32 {
+    0.12 * player
+        .buffs
+        .iter()
+        .flatten()
+        .filter(|buff| **buff == BuffId::Keen)
+        .count() as f32
+}
+
+pub fn pellet_bonus(player: &Player) -> u8 {
+    player
+        .buffs
+        .iter()
+        .flatten()
+        .filter(|buff| **buff == BuffId::Barrel)
+        .count() as u8
+}
+
+pub fn pierce_bonus(player: &Player) -> i32 {
+    player
+        .buffs
+        .iter()
+        .flatten()
+        .filter(|buff| **buff == BuffId::Drill)
+        .count() as i32
+}
+
+pub fn defense(player: &Player) -> i32 {
+    player
+        .buffs
+        .iter()
+        .flatten()
+        .filter(|buff| **buff == BuffId::Ward)
+        .count() as i32
+}
+
+/// The elemental buff a build has settled on, if any. Only one bites: a gun
+/// cannot burn and freeze the same target usefully.
+pub fn element(player: &Player) -> Option<super::status::Status> {
+    let has = |id: BuffId| player.has(id);
+    if has(BuffId::Scorch) {
+        Some(super::status::Status::Burn)
+    } else if has(BuffId::Frost) {
+        Some(super::status::Status::Freeze)
+    } else if has(BuffId::Venom) {
+        Some(super::status::Status::Poison)
     } else {
-        1.0
+        None
     }
 }
 
-pub fn essence_mult(player: &Player) -> f32 {
-    if has(player, BuffId::Greed) { 1.6 } else { 1.0 }
+/// The energy trickle, the one rule the game otherwise never breaks.
+pub fn energy_regen(player: &Player, dt: f32) -> f32 {
+    if player.has(BuffId::Ember) {
+        6.0 * dt
+    } else {
+        0.0
+    }
+}
+
+pub fn heal_on_crit(player: &Player) -> bool {
+    player.has(BuffId::Vengeance)
+}
+
+pub fn cascade(player: &Player) -> bool {
+    player.has(BuffId::Cascade)
+}
+
+pub fn crit_pierces(player: &Player) -> bool {
+    player.has(BuffId::PiercingCrit)
+}
+
+pub fn instant_armor(player: &Player) -> bool {
+    player.has(BuffId::Resilience)
+}
+
+/// Every held buff, for the HUD.
+pub fn held(player: &Player) -> Vec<BuffId> {
+    player.buffs.iter().flatten().copied().collect()
+}
+
+/// How many slots are left to fill.
+pub fn free_slots(player: &Player) -> usize {
+    BUFF_SLOTS - player.buff_count()
 }

@@ -12,6 +12,7 @@ pub mod rng;
 pub mod rooms;
 pub mod save;
 pub mod state;
+pub mod status;
 pub mod weapons;
 
 use bevy_ecs::prelude::*;
@@ -21,7 +22,7 @@ pub fn build_schedule() -> Schedule {
     s.add_systems(
         (
             heroes::use_skill,
-            heroes::skill_system,
+            heroes::use_skill2,
             combat::player_system,
             weapons::energy_system,
             enemies::spawner,
@@ -29,6 +30,7 @@ pub fn build_schedule() -> Schedule {
             combat::bullets,
             combat::hits,
             combat::contact,
+            combat::armor_and_burn,
             enemies::deaths,
             combat::pickups,
             enemies::count,

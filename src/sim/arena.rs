@@ -105,6 +105,12 @@ fn overlaps(a: Block, b: Block, pad: f32) -> bool {
         && a.max.y + pad > b.min.y
 }
 
+/// A champion room is a normal room where every body wears the purple shell.
+/// The player chooses whether the fight is worth the better payout.
+pub fn is_champion_room(floor: u32) -> bool {
+    matches!(floor, 3 | 4 | 7 | 8 | 12 | 13)
+}
+
 pub fn boss_of(floor: u32) -> Option<EnemyKind> {
     match floor {
         5 => Some(EnemyKind::Kiln),

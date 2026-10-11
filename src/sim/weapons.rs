@@ -1,7 +1,7 @@
-//! Weapons: one table per gun, energy instead of ammo, and a roll of tier and
-//! properties on every weapon that drops. Energy is the ammunition: the pool
-//! drains while firing and refills when the trigger is loose, so a run never
-//! dies to an empty magazine and never becomes a held button.
+//! Weapons: one table per gun, with the four numbers that matter (damage,
+//! energy cost, inaccuracy cone, crit chance) plus the shapes a gun makes.
+//! Energy is ammunition and never comes back on its own, so a gun is a
+//! spending decision made per room rather than a button held down.
 
 use bevy_ecs::prelude::*;
 use glam::Vec2;
@@ -11,7 +11,8 @@ use super::buffs;
 use super::enemies::Enemy;
 use super::heroes;
 use super::rng::Rng;
-use super::state::{Bullet, POP_LIFE, Player, Pops, RunState, SfxCue, queue_sfx};
+use super::state::{Bullet, POP_LIFE, Player, Pops, RunState, SfxCue, WeaponSlot, queue_sfx};
+use super::status::Status;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,11 +45,11 @@ impl WeaponId {
 
     pub fn blurb(self) -> &'static str {
         match self {
-            Self::Sparks => "Fast single shot. Cheap, never dry.",
-            Self::Thistle => "Five-shot cone at close range.",
-            Self::Lance => "Hard beam, punches through three.",
-            Self::ArcRod => "Lightning that chains between bodies.",
-            Self::Mortar => "Lobbed shell, big splash.",
+            Self::Sparks => "The bad pistol. Two damage, one energy, twice a second.",
+            Self::Thistle => "Five pellets in a cone. Wide, close, brutal.",
+            Self::Lance => "A rail of light that punches through three bodies.",
+            Self::ArcRod => "Lightning that leaps between what is standing close.",
+            Self::Mortar => "A lobbed shell. Big splash, slow to swing.",
         }
     }
 }
@@ -63,15 +64,27 @@ pub fn from_index(index: u8) -> Option<WeaponId> {
 #[serde(rename_all = "snake_case")]
 pub enum Tier {
     Common,
+    Uncommon,
     Rare,
+    VeryRare,
     Epic,
 }
+
+pub const TIERS: [Tier; 5] = [
+    Tier::Common,
+    Tier::Uncommon,
+    Tier::Rare,
+    Tier::VeryRare,
+    Tier::Epic,
+];
 
 impl Tier {
     pub fn name(self) -> &'static str {
         match self {
             Self::Common => "COMMON",
+            Self::Uncommon => "UNCOMMON",
             Self::Rare => "RARE",
+            Self::VeryRare => "VERY RARE",
             Self::Epic => "EPIC",
         }
     }
@@ -79,7 +92,9 @@ impl Tier {
     pub fn damage(self) -> f32 {
         match self {
             Self::Common => 1.0,
+            Self::Uncommon => 1.2,
             Self::Rare => 1.45,
+            Self::VeryRare => 1.7,
             Self::Epic => 2.0,
         }
     }
@@ -87,103 +102,134 @@ impl Tier {
     pub fn size(self) -> f32 {
         match self {
             Self::Common => 1.0,
-            Self::Rare => 1.18,
-            Self::Epic => 1.36,
+            Self::Uncommon => 1.1,
+            Self::Rare => 1.2,
+            Self::VeryRare => 1.3,
+            Self::Epic => 1.42,
         }
     }
 
-    /// The chance a rolled weapon lands at this rarity, given the tier.
+    /// The chance a rolled weapon lands at this rarity.
     pub fn weight(self) -> f32 {
         match self {
-            Self::Common => 0.62,
-            Self::Rare => 0.29,
-            Self::Epic => 0.09,
+            Self::Common => 0.34,
+            Self::Uncommon => 0.28,
+            Self::Rare => 0.22,
+            Self::VeryRare => 0.12,
+            Self::Epic => 0.04,
+        }
+    }
+
+    /// How many times the weapon has to be picked up before the forge takes
+    /// it. Higher rarities are harder to earn, exactly as they should be.
+    pub fn forge_picks(self) -> u32 {
+        match self {
+            Self::Common => 2,
+            Self::Uncommon => 3,
+            Self::Rare => 4,
+            Self::VeryRare => 6,
+            Self::Epic => 6,
         }
     }
 }
 
-/// Weapon properties: the modifiers a dropped gun carries. Two at a time.
+/// The one attachment a weapon can carry. Equipping a second pops the first
+/// onto the floor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Prop {
-    Pierce,
-    Rapid,
-    Heavy,
-    Split,
-    Blaze,
+    /// More damage.
+    Cell,
+    /// Cheaper shots.
+    Reactor,
+    /// One more round per pull.
+    Clip,
+    /// Narrower cone.
+    Scope,
+    /// Faster.
+    Grip,
+    /// Crits punch through.
+    Spike,
+    /// Shots burn.
+    Ember,
+    /// Shots freeze.
+    Frost,
+    /// Shots poison.
     Venom,
-    Greedy,
 }
 
-pub const PROPS: [Prop; 7] = [
-    Prop::Pierce,
-    Prop::Rapid,
-    Prop::Heavy,
-    Prop::Split,
-    Prop::Blaze,
+pub const PROPS: [Prop; 9] = [
+    Prop::Cell,
+    Prop::Reactor,
+    Prop::Clip,
+    Prop::Scope,
+    Prop::Grip,
+    Prop::Spike,
+    Prop::Ember,
+    Prop::Frost,
     Prop::Venom,
-    Prop::Greedy,
 ];
 
 impl Prop {
     pub fn name(self) -> &'static str {
         match self {
-            Self::Pierce => "PIERCE",
-            Self::Rapid => "RAPID",
-            Self::Heavy => "HEAVY",
-            Self::Split => "SPLIT",
-            Self::Blaze => "BLAZE",
-            Self::Venom => "VENOM",
-            Self::Greedy => "GREEDY",
+            Self::Cell => "ENERGY CELL",
+            Self::Reactor => "MINI REACTOR",
+            Self::Clip => "AMMO POUCH",
+            Self::Scope => "SCOPE",
+            Self::Grip => "PITCHER GLOVE",
+            Self::Spike => "SKULL CRACKER",
+            Self::Ember => "LAVA STONE",
+            Self::Frost => "FROST STONE",
+            Self::Venom => "POISON STONE",
         }
     }
 
     pub fn blurb(self) -> &'static str {
         match self {
-            Self::Pierce => "+1 pierce",
-            Self::Rapid => "-20% fire period",
-            Self::Heavy => "+50% damage, bigger and slower",
-            Self::Split => "+2 shots, -20% damage each",
-            Self::Blaze => "Shots set the target alight",
-            Self::Venom => "Shots slow what they hit",
-            Self::Greedy => "+35% essence",
+            Self::Cell => "+3 damage",
+            Self::Reactor => "-2 energy per shot",
+            Self::Clip => "+1 projectile",
+            Self::Scope => "-8 degrees of spread",
+            Self::Grip => "+20% attack speed",
+            Self::Spike => "Crits pierce",
+            Self::Ember => "Shots burn",
+            Self::Frost => "Shots freeze",
+            Self::Venom => "Shots poison",
         }
     }
 }
 
-/// How many shots a weapon must be carried through before the forge takes it.
-pub const FORGE_USES: u32 = 8;
-
 pub struct WeaponDef {
     pub id: WeaponId,
-    pub period: f32,
-    pub energy_max: f32,
-    pub energy_cost: f32,
-    pub regen: f32,
+    /// Rounds per second.
+    pub rps: f32,
     pub damage: f32,
+    pub energy: f32,
+    /// Half the cone the rounds scatter into, in radians.
+    pub spread: f32,
+    pub crit: f32,
     pub speed: f32,
     pub life: f32,
     pub pellets: u8,
-    pub spread: f32,
     pub pierce: u8,
     pub radius: f32,
     pub aoe: f32,
-    /// Links of the chain weapon; zero fires a bullet.
+    /// Links of the chain weapon; zero fires a round.
     pub chain: u8,
 }
 
 pub const DEFS: [WeaponDef; 5] = [
     WeaponDef {
         id: WeaponId::Sparks,
-        period: 0.11,
-        energy_max: 100.0,
-        energy_cost: 4.0,
-        regen: 30.0,
-        damage: 7.0,
-        speed: 780.0,
+        rps: 2.4,
+        damage: 5.0,
+        energy: 4.0,
+        spread: 0.02,
+        crit: 0.12,
+        speed: 820.0,
         life: 0.9,
         pellets: 1,
-        spread: 0.0,
         pierce: 0,
         radius: 5.0,
         aoe: 0.0,
@@ -191,15 +237,14 @@ pub const DEFS: [WeaponDef; 5] = [
     },
     WeaponDef {
         id: WeaponId::Thistle,
-        period: 0.5,
-        energy_max: 100.0,
-        energy_cost: 16.0,
-        regen: 27.0,
-        damage: 5.0,
-        speed: 700.0,
-        life: 0.55,
+        rps: 1.1,
+        damage: 4.0,
+        energy: 12.0,
+        spread: 0.35,
+        crit: 0.05,
+        speed: 720.0,
+        life: 0.5,
         pellets: 5,
-        spread: 0.3,
         pierce: 0,
         radius: 4.0,
         aoe: 0.0,
@@ -207,31 +252,29 @@ pub const DEFS: [WeaponDef; 5] = [
     },
     WeaponDef {
         id: WeaponId::Lance,
-        period: 0.24,
-        energy_max: 70.0,
-        energy_cost: 8.0,
-        regen: 28.0,
-        damage: 9.0,
-        speed: 1150.0,
+        rps: 1.0,
+        damage: 11.0,
+        energy: 16.0,
+        spread: 0.0,
+        crit: 0.25,
+        speed: 1250.0,
         life: 1.0,
         pellets: 1,
-        spread: 0.0,
         pierce: 2,
-        radius: 5.0,
+        radius: 6.0,
         aoe: 0.0,
         chain: 0,
     },
     WeaponDef {
         id: WeaponId::ArcRod,
-        period: 0.7,
-        energy_max: 80.0,
-        energy_cost: 24.0,
-        regen: 22.0,
-        damage: 11.0,
+        rps: 0.8,
+        damage: 13.0,
+        energy: 26.0,
+        spread: 0.0,
+        crit: 0.1,
         speed: 0.0,
         life: 0.0,
         pellets: 0,
-        spread: 0.0,
         pierce: 0,
         radius: 0.0,
         aoe: 0.0,
@@ -239,18 +282,17 @@ pub const DEFS: [WeaponDef; 5] = [
     },
     WeaponDef {
         id: WeaponId::Mortar,
-        period: 0.8,
-        energy_max: 60.0,
-        energy_cost: 22.0,
-        regen: 20.0,
-        damage: 14.0,
-        speed: 460.0,
-        life: 1.2,
+        rps: 0.6,
+        damage: 20.0,
+        energy: 30.0,
+        spread: 0.03,
+        crit: 0.0,
+        speed: 520.0,
+        life: 1.1,
         pellets: 1,
-        spread: 0.0,
         pierce: 0,
-        radius: 8.0,
-        aoe: 92.0,
+        radius: 9.0,
+        aoe: 96.0,
         chain: 0,
     },
 ];
@@ -259,60 +301,7 @@ pub fn def(id: WeaponId) -> &'static WeaponDef {
     &DEFS[id as usize]
 }
 
-pub fn has_prop(props: &[Option<Prop>; 2], prop: Prop) -> bool {
-    props.contains(&Some(prop))
-}
-
-/// Roll a weapon drop: a rarity from the weights, then up to two properties.
-pub fn roll(rng: &mut Rng, not: WeaponId) -> (WeaponId, Tier, [Option<Prop>; 2]) {
-    let roll = rng.randf();
-    let tier = if roll < Tier::Rare.weight() {
-        Tier::Rare
-    } else if roll < Tier::Rare.weight() + Tier::Epic.weight() {
-        Tier::Epic
-    } else {
-        Tier::Common
-    };
-    let pool: Vec<WeaponId> = ALL.iter().copied().filter(|id| *id != not).collect();
-    let id = pool[(rng.randf() * pool.len() as f32) as usize % pool.len()];
-    let count = if tier == Tier::Common && rng.randf() < 0.45 {
-        1
-    } else {
-        2
-    };
-    let mut props = [None, None];
-    let mut bag: Vec<Prop> = PROPS.to_vec();
-    for slot in props.iter_mut().take(count) {
-        if bag.is_empty() {
-            break;
-        }
-        let index = (rng.randf() * bag.len() as f32) as usize % bag.len();
-        *slot = Some(bag.remove(index));
-    }
-    (id, tier, props)
-}
-
-/// Pick up a weapon: the run keeps it until death or another drop.
-pub fn grant(world: &mut World, id: WeaponId, tier: Tier, props: [Option<Prop>; 2]) {
-    let changed = {
-        let mut q = world.query::<&mut Player>();
-        let Some(mut player) = q.iter_mut(world).next() else {
-            return;
-        };
-        let changed = player.weapon != id || player.tier != tier || player.props != props;
-        player.weapon = id;
-        player.tier = tier;
-        player.props = props;
-        player.energy = def(id).energy_max;
-        player.fire_cd = 0.0;
-        changed
-    };
-    if changed {
-        queue_sfx(world, SfxCue::Pickup);
-    }
-}
-
-/// Every number a shot needs, folded from the gun, its tier, its properties,
+/// Every number a shot needs, folded from the gun, its tier, its attachment,
 /// the warrior's passive and the buffs in the slots.
 pub struct Shot {
     pub damage: f32,
@@ -322,72 +311,138 @@ pub struct Shot {
     pub pellets: u8,
     pub spread: f32,
     pub period: f32,
+    pub energy: f32,
     pub speed: f32,
     pub life: f32,
+    pub crit: f32,
+    pub status: Option<Status>,
     pub burn: f32,
     pub slow: f32,
     pub knock: f32,
+    pub crit_pierces: bool,
+    pub cascade: bool,
+    pub heal_on_crit: bool,
 }
 
 /// The loadout the player is actually holding.
-pub fn loadout(player: &Player) -> Shot {
-    let spec = def(player.weapon);
-    let props = player.props;
-    let heavy = has_prop(&props, Prop::Heavy);
-    let split = has_prop(&props, Prop::Split);
-    let damage = spec.damage
-        * player.tier.damage()
-        * buffs::damage_mult(player)
-        * if heavy { 1.5 } else { 1.0 }
-        * if split { 0.8 } else { 1.0 };
-    let pellets = spec.pellets + if split { 2 } else { 0 } + buffs::pellet_bonus(player);
+pub fn loadout(player: &Player, slot: WeaponSlot) -> Shot {
+    let spec = def(slot.id);
+    let prop = slot.prop;
+    let energy = (spec.energy
+        - if prop == Some(Prop::Reactor) {
+            2.0
+        } else {
+            0.0
+        })
+    .max(1.0);
     Shot {
-        damage,
-        radius: spec.radius * player.tier.size() * if heavy { 1.3 } else { 1.0 },
+        damage: spec.damage
+            * slot.tier.damage()
+            * buffs::damage_mult(player)
+            * if prop == Some(Prop::Cell) { 1.6 } else { 1.0 },
+        radius: spec.radius * slot.tier.size(),
         aoe: spec.aoe + heroes::scorch(player.character),
         pierce: (spec.pierce as i32
             + heroes::pierce_bonus(player.character)
-            + if has_prop(&props, Prop::Pierce) { 1 } else { 0 }
             + buffs::pierce_bonus(player))
         .max(0) as u8,
-        pellets,
-        spread: if spec.spread > 0.0 || split {
-            if split { 0.28 } else { spec.spread }
-        } else {
-            0.0
-        },
-        period: spec.period
-            * if has_prop(&props, Prop::Rapid) {
-                0.8
-            } else {
-                1.0
-            }
+        pellets: spec.pellets + buffs::pellet_bonus(player) + u8::from(prop == Some(Prop::Clip)),
+        spread: (spec.spread - if prop == Some(Prop::Scope) { 0.14 } else { 0.0 }).max(0.0),
+        period: (1.0 / spec.rps)
             * heroes::period_scale(player.character)
             * buffs::period_mult(player)
+            * if prop == Some(Prop::Grip) { 0.82 } else { 1.0 }
             * if player.overdrive_t > 0.0 { 0.5 } else { 1.0 },
-        speed: spec.speed * if heavy { 0.9 } else { 1.0 },
+        energy,
+        speed: spec.speed,
         life: spec.life,
-        burn: if has_prop(&props, Prop::Blaze) {
-            7.0
-        } else {
-            0.0
-        },
-        slow: if has_prop(&props, Prop::Venom) {
-            1.0
-        } else {
-            0.0
-        },
-        knock: if heavy { 130.0 } else { 60.0 },
+        crit: spec.crit
+            + player.crit
+            + heroes::crit_bonus(player.character)
+            + buffs::crit_bonus(player),
+        status: buffs::element(player).or(match prop {
+            Some(Prop::Ember) => Some(Status::Burn),
+            Some(Prop::Frost) => Some(Status::Freeze),
+            Some(Prop::Venom) => Some(Status::Poison),
+            _ => None,
+        }),
+        burn: 0.0,
+        slow: 0.0,
+        knock: 70.0,
+        crit_pierces: prop == Some(Prop::Spike) || buffs::crit_pierces(player),
+        cascade: buffs::cascade(player),
+        heal_on_crit: buffs::heal_on_crit(player),
     }
 }
 
-pub fn essence_mult(player: &Player) -> f32 {
-    buffs::essence_mult(player)
-        * if has_prop(&player.props, Prop::Greedy) {
-            1.35
-        } else {
-            1.0
+/// Roll a weapon drop: a rarity from the weights, then maybe an attachment.
+pub fn roll(rng: &mut Rng, not: WeaponId) -> WeaponSlot {
+    let roll = rng.randf();
+    let mut acc = 0.0;
+    let mut tier = Tier::Common;
+    for candidate in TIERS {
+        acc += candidate.weight();
+        if roll < acc {
+            tier = candidate;
+            break;
         }
+    }
+    let pool: Vec<WeaponId> = ALL.iter().copied().filter(|id| *id != not).collect();
+    let id = pool[(rng.randf() * pool.len() as f32) as usize % pool.len()];
+    // Only the good guns come with something attached.
+    let rare = matches!(tier, Tier::Rare | Tier::VeryRare | Tier::Epic);
+    let prop = if rare && rng.randf() < 0.45 {
+        Some(PROPS[(rng.randf() * PROPS.len() as f32) as usize % PROPS.len()])
+    } else {
+        None
+    };
+    WeaponSlot { id, tier, prop }
+}
+
+/// Put a weapon in hand. A run carries two: the gun in the off hand is pushed
+/// to the floor rather than silently destroyed.
+pub fn grant(world: &mut World, slot: WeaponSlot) {
+    let at = world
+        .query::<&Player>()
+        .iter(world)
+        .next()
+        .map(|player| player.pos)
+        .unwrap_or(Vec2::ZERO);
+    let replaced = {
+        let mut q = world.query::<&mut Player>();
+        let Some(mut player) = q.iter_mut(world).next() else {
+            return;
+        };
+        if player.weapon().same(&slot) {
+            return;
+        }
+        let off = player.other();
+        let old = player.weapons[off];
+        let in_hand = player.active;
+        player.weapons[in_hand] = slot;
+        (old.id != slot.id).then_some(old)
+    };
+    if let Some(old) = replaced {
+        // The gun that was in the off hand goes on the floor, where it can be
+        // picked up again: a swap is not a deletion.
+        world.spawn(super::state::Drop {
+            pos: at + Vec2::new(0.0, 26.0),
+            bob: 0.0,
+            pickup: super::state::Pickup::Weapon(old),
+        });
+    }
+    world.resource_mut::<RunState>().used[slot.id as usize] += 1;
+    queue_sfx(world, SfxCue::Pickup);
+}
+
+/// Swap the two guns, keeping the off hand's own state.
+pub fn swap(world: &mut World) {
+    let mut q = world.query::<&mut Player>();
+    let Some(mut player) = q.iter_mut(world).next() else {
+        return;
+    };
+    player.active = player.other();
+    player.fire_cd = player.fire_cd.max(0.12);
 }
 
 /// Fire the held weapon along `aim`. Returns whether a shot left the barrel.
@@ -397,40 +452,55 @@ pub fn fire(world: &mut World, pos: Vec2, aim: Vec2, rng: &mut Rng) -> bool {
         let Some(mut player) = q.iter_mut(world).next() else {
             return false;
         };
-        let shot = loadout(&player);
-        let chain = def(player.weapon).chain;
-        if player.fire_cd > 0.0 || player.energy < def(player.weapon).energy_cost {
+        let slot = player.weapon();
+        let shot = loadout(&player, slot);
+        let chain = def(slot.id).chain;
+        if player.fire_cd > 0.0 || player.energy < shot.energy {
             return false;
         }
         player.fire_cd = shot.period;
-        player.energy -= def(player.weapon).energy_cost;
-        (shot, chain, player.weapon)
+        player.energy -= shot.energy;
+        (shot, chain, slot.id)
     };
     world.resource_mut::<RunState>().used[weapon as usize] += 1;
     if chain > 0 {
         chain_lightning(world, pos, &shot, chain);
     } else {
+        let crit = rng.randf() < shot.crit;
         for _ in 0..shot.pellets {
-            let jitter = if shot.pellets > 1 {
+            let jitter = if shot.spread > 0.0 {
                 rng.range(-shot.spread, shot.spread)
             } else {
                 0.0
             };
             let dir = rotate(aim, jitter);
+            let damage = if crit { shot.damage * 2.0 } else { shot.damage };
+            let pierce = if crit && shot.crit_pierces {
+                shot.pierce + 1
+            } else {
+                shot.pierce
+            };
             world.spawn(
                 Bullet::shot(
                     pos + dir * 18.0,
                     dir * shot.speed,
                     shot.life,
-                    shot.damage,
+                    damage,
                     shot.radius,
                     true,
                 )
-                .pierce(shot.pierce)
+                .pierce(pierce)
                 .aoe(shot.aoe)
                 .element(shot.burn, shot.slow)
+                .status_opt(shot.status)
                 .knock(shot.knock),
             );
+        }
+        if crit && shot.heal_on_crit {
+            let mut q = world.query::<&mut Player>();
+            if let Some(mut player) = q.iter_mut(world).next() {
+                player.hp = (player.hp + 1).min(player.max_hp);
+            }
         }
     }
     queue_sfx(world, SfxCue::Shoot);
@@ -446,7 +516,7 @@ fn chain_lightning(world: &mut World, from: Vec2, shot: &Shot, links: u8) {
     let mut cursor = from;
     let mut used: Vec<Entity> = Vec::new();
     for link in 0..links {
-        let reach = if link == 0 { 280.0 } else { 190.0 };
+        let reach = if link == 0 { 300.0 } else { 190.0 };
         let best = targets
             .iter()
             .filter(|(_, entity)| !used.contains(entity))
@@ -465,7 +535,10 @@ fn chain_lightning(world: &mut World, from: Vec2, shot: &Shot, links: u8) {
         {
             e.hp -= shot.damage * (1.0 - 0.15 * link as f32);
             e.hit_flash = 0.12;
-            e.push = (e.pos - cursor).normalize_or_zero() * 180.0;
+            e.push = (e.pos - cursor).normalize_or_zero() * 200.0;
+        }
+        if let Some(status) = shot.status {
+            super::enemies::apply_status(world, *entity, status);
         }
         world
             .resource_mut::<Pops>()
@@ -481,8 +554,8 @@ fn rotate(dir: Vec2, radians: f32) -> Vec2 {
     Vec2::new(dir.x * cos - dir.y * sin, dir.x * sin + dir.y * cos)
 }
 
-/// Energy refills while the weapon is not firing, and the fire cooldown runs
-/// down whether or not the trigger is held.
+/// Energy trickles back only if a buff says so. The base character has no
+/// regen at all: every point of ammunition is something the room gave you.
 pub fn energy_system(world: &mut World) {
     if !world.resource::<RunState>().playing() {
         return;
@@ -490,8 +563,9 @@ pub fn energy_system(world: &mut World) {
     let dt = world.resource::<repame_sim::SimTime>().delta_secs;
     let mut q = world.query::<&mut Player>();
     for mut player in q.iter_mut(world) {
-        let spec = def(player.weapon);
-        player.energy = (player.energy + spec.regen * dt).min(spec.energy_max);
+        let max = player.energy_max();
+        let regen = buffs::energy_regen(&player, dt);
+        player.energy = (player.energy + regen).min(max);
         player.fire_cd = (player.fire_cd - dt).max(0.0);
     }
 }

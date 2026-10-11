@@ -30,7 +30,7 @@ use crate::sim::state::{
 use crate::sim::{platform as sim_platform, state};
 use crate::ui::palette;
 use crate::ui::{
-    DashHandle, SharedUi, Sink, SkillHandle, TouchHandle, UiAction, UiActions, compose_root,
+    DashHandle, SharedUi, Sink, TapHandle, TouchHandle, UiAction, UiActions, compose_root,
     drain_actions, sync_shared_ui,
 };
 
@@ -101,7 +101,9 @@ impl App {
         let touch: TouchHandle = Default::default();
         let aim: TouchHandle = Default::default();
         let dash: DashHandle = Default::default();
-        let skill: SkillHandle = Default::default();
+        let skill: TapHandle = Default::default();
+        let skill2: TapHandle = Default::default();
+        let swap: TapHandle = Default::default();
         Self {
             sim,
             platform: host,
@@ -113,6 +115,8 @@ impl App {
                 aim,
                 dash_btn: dash,
                 skill_btn: skill,
+                skill2_btn: skill2,
+                swap_btn: swap,
                 ..SharedUi::default()
             },
             rigs: Rigs::new(),
@@ -244,9 +248,9 @@ impl App {
         let dash = self.ui.dash_btn.borrow().down
             || sched.mouse_secondary
             || self.pressed(PhysicalKey::Space);
-        let skill = self.ui.skill_btn.borrow().pressed
-            || self.pressed(PhysicalKey::KeyE)
-            || self.pressed(PhysicalKey::KeyQ);
+        let skill = self.ui.skill_btn.borrow().pressed || self.pressed(PhysicalKey::KeyE);
+        let skill2 = self.ui.skill2_btn.borrow().pressed || self.pressed(PhysicalKey::KeyQ);
+        let swap = self.ui.swap_btn.borrow().pressed || self.pressed(PhysicalKey::Tab);
 
         let playing = self.sim.world.resource::<RunState>().playing();
         // A finger that is still down when the run ends must not keep walking
@@ -256,6 +260,8 @@ impl App {
             self.ui.aim.borrow_mut().release();
             self.ui.dash_btn.borrow_mut().down = false;
             self.ui.skill_btn.borrow_mut().pressed = false;
+            self.ui.skill2_btn.borrow_mut().pressed = false;
+            self.ui.swap_btn.borrow_mut().pressed = false;
         }
         {
             let mut input = self.sim.world.resource_mut::<state::InputState>();
@@ -264,6 +270,8 @@ impl App {
             input.firing = firing;
             input.dash = dash;
             input.skill = skill;
+            input.skill2 = skill2;
+            input.swap = swap;
             input.auto_aim = auto_aim;
         }
         self.was_held = self.held.clone();
@@ -302,6 +310,7 @@ impl App {
             UiAction::Warriors => intents.warriors = true,
             UiAction::Armory => intents.armory = true,
             UiAction::Back => intents.back = true,
+            UiAction::TakeBuff(index) => intents.take_buff = Some(index),
             UiAction::SelectCharacter(index) => intents.select_character = Some(index),
             UiAction::BuyCharacter(index) => intents.buy_character = Some(index),
             UiAction::BuyWeapon(index) => intents.buy_weapon = Some(index),

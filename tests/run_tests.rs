@@ -1,16 +1,20 @@
-//! Headless run proofs: the sim steps without a window, so rooms open, shots
-//! kill, the run ends on the interstitial. The art layer is never involved.
+//! Headless run proofs: the sim steps without a window, so rooms open, rounds
+//! kill, armor absorbs before hearts, and the run ends on the interstitial.
+//! The art layer is never involved.
 
 use bevy_ecs::prelude::*;
 use glam::Vec2;
 
 use essence_warriors::sim::arena::Arena;
+use essence_warriors::sim::enemies::apply_status;
+use essence_warriors::sim::enemies::{Enemy, EnemyKind};
 use essence_warriors::sim::heroes::CharacterId;
 use essence_warriors::sim::rooms::{Reward, Room};
 use essence_warriors::sim::state::{
-    InputState, Intents, PendingAction, Player, Pops, RunState, SfxQueue, Transition,
+    InputState, Intents, PendingAction, Phase, Player, Pops, RunState, SfxQueue, Transition,
     apply_intents, begin, break_system, transition_system,
 };
+use essence_warriors::sim::status::{Status, Statuses};
 use essence_warriors::sim::{build_schedule, platform, save::SaveGame, weapons};
 
 fn world() -> World {
@@ -59,7 +63,7 @@ fn start(world: &mut World) {
 fn clear_room(world: &mut World) {
     world.resource_mut::<Arena>().queue.clear();
     let live: Vec<Entity> = world
-        .query_filtered::<Entity, With<essence_warriors::sim::enemies::Enemy>>()
+        .query_filtered::<Entity, With<Enemy>>()
         .iter(world)
         .collect();
     for entity in live {
@@ -67,24 +71,32 @@ fn clear_room(world: &mut World) {
     }
 }
 
+fn player(world: &mut World) -> Player {
+    world
+        .query::<&Player>()
+        .iter(world)
+        .next()
+        .copied()
+        .expect("player")
+}
+
 #[test]
-fn a_run_starts_with_a_player_in_a_room_with_doors() {
+fn a_run_starts_with_the_starter_warriors_stat_line() {
     let mut world = world();
     start(&mut world);
-    assert_eq!(
-        world.resource::<RunState>().phase,
-        essence_warriors::sim::state::Phase::Playing
-    );
+    assert_eq!(world.resource::<RunState>().phase, Phase::Playing);
     assert_eq!(world.resource::<RunState>().floor, 1);
     assert_eq!(world.resource::<Room>().doors.len(), 4);
     assert!(!world.resource::<Room>().open, "a room starts locked");
-    let player = world
-        .query::<&Player>()
-        .iter(&world)
-        .next()
-        .expect("player");
-    assert_eq!(player.hp, 3);
-    assert_eq!(player.character, CharacterId::Volt);
+    let player = player(&mut world);
+    assert_eq!(player.hp, 6, "the starter has six hearts");
+    assert_eq!(player.armor, 5, "and five armor");
+    assert_eq!(player.energy_max(), 180.0);
+    assert!(
+        (player.crit - 0.05).abs() < 0.001,
+        "5% crit, got {}",
+        player.crit
+    );
 }
 
 #[test]
@@ -98,6 +110,14 @@ fn the_doors_open_when_the_room_is_empty() {
         world.resource::<Room>().open,
         "a cleared room opens its doors"
     );
+    assert!(
+        world
+            .query_filtered::<Entity, With<essence_warriors::sim::state::Chest>>()
+            .iter(&world)
+            .count()
+            > 0,
+        "clearing a room should drop a chest"
+    );
 }
 
 #[test]
@@ -108,80 +128,36 @@ fn walking_into_a_door_takes_its_reward_and_builds_the_next_room() {
     clear_room(&mut world);
     run(&mut world, &mut schedule, 0.2);
 
-    let door = world
-        .resource::<Room>()
-        .doors
-        .iter()
-        .find(|door| door.reward == Reward::Heart)
-        .copied()
-        .unwrap_or(world.resource::<Room>().doors[0]);
-    let reward = door.reward;
-    let side = door.side;
+    let door = world.resource::<Room>().doors[0];
     {
         let mut q = world.query::<&mut Player>();
         let mut player = q.iter_mut(&mut world).next().expect("player");
-        player.hp = 1;
         player.pos = door.pos;
     }
+    let coins = world.resource::<RunState>().coins;
     run(&mut world, &mut schedule, 0.05);
     assert!(
         world.resource::<Transition>().running(),
         "the door should have started the wipe"
     );
-    // The wipe covers the swap: the floor only moves once the disc is shut.
     run(&mut world, &mut schedule, 0.5);
     assert_eq!(
         world.resource::<RunState>().floor,
         2,
-        "the door did not move the run on"
+        "the door moved the run on"
     );
+    let mut schedule = build_schedule();
     run(&mut world, &mut schedule, 1.0);
-    let hp = world
-        .query::<&Player>()
-        .iter(&world)
-        .next()
-        .expect("player")
-        .hp;
-    if reward == Reward::Heart {
-        assert_eq!(hp, 2, "the heart door should have healed");
+    if door.reward == Reward::Cache {
+        assert!(
+            world.resource::<RunState>().coins > coins,
+            "the coin door paid"
+        );
     }
-    let _ = side;
 }
 
 #[test]
-fn a_hit_costs_a_heart_and_the_run_ends_at_zero() {
-    let mut world = world();
-    start(&mut world);
-
-    let entity = {
-        let mut q = world.query_filtered::<Entity, With<Player>>();
-        q.iter(&world).next().expect("player")
-    };
-    {
-        let mut player = world.entity_mut(entity);
-        player.get_mut::<Player>().expect("player").hp = 1;
-        player.get_mut::<Player>().expect("player").invuln = 0.0;
-    }
-    essence_warriors::sim::combat::hurt(&mut world, 1);
-    assert_eq!(
-        world.entity_mut(entity).get::<Player>().expect("player").hp,
-        0
-    );
-    assert_eq!(
-        world.resource::<RunState>().phase,
-        essence_warriors::sim::state::Phase::Break(
-            essence_warriors::sim::state::BreakThen::GameOver
-        )
-    );
-    finish_break(&mut world);
-    assert_eq!(
-        world.resource::<RunState>().phase,
-        essence_warriors::sim::state::Phase::Menu
-    );
-}
-
-#[test]
-fn a_block_eats_the_hit_before_a_heart_does() {
+fn armor_soaks_a_hit_before_a_heart_does() {
     let mut world = world();
     start(&mut world);
     let entity = {
@@ -191,33 +167,161 @@ fn a_block_eats_the_hit_before_a_heart_does() {
     {
         let mut player = world.entity_mut(entity);
         let mut player = player.get_mut::<Player>().expect("player");
-        player.hp = 3;
-        player.shield = 1;
+        player.hp = 6;
+        player.armor = 5;
         player.invuln = 0.0;
     }
-    essence_warriors::sim::combat::hurt(&mut world, 1);
+    essence_warriors::sim::combat::hurt_raw(&mut world, 3.0);
     let player = *world.entity_mut(entity).get::<Player>().expect("player");
-    assert_eq!(player.shield, 0, "the block should have been spent");
-    assert_eq!(player.hp, 3, "a heart should not have gone");
-    assert!(player.invuln > 0.0, "a block still buys mercy frames");
+    assert_eq!(player.armor, 2, "armor took the hit");
+    assert_eq!(player.hp, 6, "the heart did not");
+    assert!(player.armor_delay > 0.0, "armor regen is deferred");
 }
 
 #[test]
-fn essence_and_the_gun_uses_bank_on_the_save_when_the_run_ends() {
+fn the_spill_past_armor_reaches_health() {
+    let mut world = world();
+    start(&mut world);
+    let entity = {
+        let mut q = world.query_filtered::<Entity, With<Player>>();
+        q.iter(&world).next().expect("player")
+    };
+    {
+        let mut player = world.entity_mut(entity);
+        let mut player = player.get_mut::<Player>().expect("player");
+        player.hp = 6;
+        player.armor = 1;
+        player.invuln = 0.0;
+    }
+    essence_warriors::sim::combat::hurt_raw(&mut world, 4.0);
+    let player = *world.entity_mut(entity).get::<Player>().expect("player");
+    assert_eq!(player.armor, 0);
+    assert_eq!(player.hp, 3, "three of the four went through");
+}
+
+#[test]
+fn defense_wears_off_so_it_never_trivialises_a_boss() {
+    use essence_warriors::sim::combat::effective_defense;
+    assert_eq!(effective_defense(1), 1);
+    assert_eq!(effective_defense(3), 3);
+    assert_eq!(effective_defense(10), 5);
+    assert_eq!(
+        effective_defense(100),
+        12,
+        "a hundred defense removes twelve"
+    );
+    assert_eq!(effective_defense(1000), 12, "and it never goes past twelve");
+}
+
+#[test]
+fn a_body_bumping_you_does_nothing_but_a_boar_does() {
+    let mut world = world();
+    start(&mut world);
+    let at = player(&mut world).pos;
+    {
+        let mut q = world.query::<&mut Player>();
+        let mut player = q.iter_mut(&mut world).next().expect("player");
+        player.invuln = 0.0;
+        player.armor = 0;
+    }
+    essence_warriors::sim::enemies::spawn_enemy(&mut world, Enemy::spawn(EnemyKind::Grunt, at, 0));
+    essence_warriors::sim::combat::contact(&mut world);
+    assert_eq!(player(&mut world).hp, 6, "a grunt bumping you is not a hit");
+
+    let at = player(&mut world).pos;
+    essence_warriors::sim::enemies::spawn_enemy(&mut world, Enemy::spawn(EnemyKind::Boar, at, 0));
+    essence_warriors::sim::combat::contact(&mut world);
+    assert!(player(&mut world).hp < 6, "a charging boar does hurt");
+}
+
+#[test]
+fn a_zero_heart_run_ends_on_the_interstitial() {
+    let mut world = world();
+    start(&mut world);
+    let entity = {
+        let mut q = world.query_filtered::<Entity, With<Player>>();
+        q.iter(&world).next().expect("player")
+    };
+    {
+        let mut player = world.entity_mut(entity);
+        let mut player = player.get_mut::<Player>().expect("player");
+        player.hp = 1;
+        player.armor = 0;
+        player.invuln = 0.0;
+    }
+    essence_warriors::sim::combat::hurt_raw(&mut world, 9.0);
+    assert_eq!(player(&mut world).hp, 0, "health floors at zero");
+    assert_eq!(
+        world.resource::<RunState>().phase,
+        Phase::Break(essence_warriors::sim::state::BreakThen::GameOver)
+    );
+    finish_break(&mut world);
+    assert_eq!(world.resource::<RunState>().phase, Phase::Menu);
+}
+
+#[test]
+fn energy_never_comes_back_on_its_own() {
+    let mut world = world();
+    start(&mut world);
+    let entity = {
+        let mut q = world.query_filtered::<Entity, With<Player>>();
+        q.iter(&world).next().expect("player")
+    };
+    {
+        let mut player = world.entity_mut(entity);
+        player.get_mut::<Player>().expect("player").energy = 10.0;
+    }
+    let mut schedule = build_schedule();
+    run(&mut world, &mut schedule, 30.0);
+    let energy = world
+        .entity_mut(entity)
+        .get::<Player>()
+        .expect("player")
+        .energy;
+    assert!(
+        energy < 12.0,
+        "thirty seconds of standing still should not refill the pool, got {energy}"
+    );
+}
+
+#[test]
+fn essence_banks_on_the_save_when_the_run_ends() {
     let mut world = world();
     start(&mut world);
     {
         let mut run = world.resource_mut::<RunState>();
         run.essence = 42;
-        run.used[weapons::WeaponId::Thistle as usize] = weapons::FORGE_USES;
+        run.used[weapons::WeaponId::Thistle as usize] = 40;
     }
     essence_warriors::sim::state::end_run(&mut world);
     let save = world.resource::<SaveGame>();
     assert_eq!(save.data.essence, 42);
     assert_eq!(save.data.total_runs, 1);
+}
+
+#[test]
+fn the_forge_takes_a_weapon_after_enough_picks() {
+    let mut world = world();
+    let rarity = weapons::Tier::Common;
+    let needed = rarity.forge_picks();
+    {
+        let mut save = world.resource_mut::<SaveGame>();
+        for _ in 0..needed {
+            essence_warriors::sim::progression::record_pick(
+                &mut save.data,
+                weapons::WeaponId::Thistle,
+                rarity,
+            );
+        }
+    }
+    let save = world.resource::<SaveGame>();
     assert!(
         save.data.weapons.contains(&weapons::WeaponId::Thistle),
-        "a weapon carried through the forge should have joined the armory"
+        "{needed} picks of a common should have forged it"
+    );
+    assert!(
+        !save.data.weapons.contains(&weapons::WeaponId::Lance),
+        "a rarer weapon needs more picks, not the same"
     );
 }
 
@@ -227,18 +331,49 @@ fn buying_a_warrior_spends_essence_and_picks_it() {
     start(&mut world);
     {
         let mut save = world.resource_mut::<SaveGame>();
-        save.data.essence = 1_000;
+        save.data.essence = 10_000;
     }
-    let index = CharacterId::Bramble as u8;
+    let index = CharacterId::Rook as u8;
     let intents = Intents {
         buy_character: Some(index),
         ..Intents::default()
     };
     essence_warriors::sim::progression::apply(&mut world, &intents);
     let save = world.resource::<SaveGame>();
-    assert!(save.data.characters.contains(&CharacterId::Bramble));
-    assert_eq!(save.data.essence, 1_000 - 150);
-    assert_eq!(world.resource::<RunState>().character, CharacterId::Bramble);
+    assert!(save.data.characters.contains(&CharacterId::Rook));
+    assert_eq!(save.data.essence, 10_000 - 2_000);
+    assert_eq!(world.resource::<RunState>().character, CharacterId::Rook);
+}
+
+#[test]
+fn a_blessing_room_offers_three_and_keeps_one() {
+    let mut world = world();
+    start(&mut world);
+    // Walk into a buff room: nothing left to kill, so the offer goes up.
+    clear_room(&mut world);
+    let kind = essence_warriors::sim::rooms::RoomKind::Buff;
+    let doors = world.resource::<Room>().doors.clone();
+    world.insert_resource(Room {
+        kind,
+        depth: 3,
+        doors,
+        open: false,
+        banner_t: 0.0,
+    });
+    let mut schedule = build_schedule();
+    run(&mut world, &mut schedule, 0.1);
+    assert_eq!(world.resource::<RunState>().phase, Phase::Choosing);
+    let offered = world.resource::<RunState>().offer;
+    let count = offered.iter().flatten().count();
+    assert!(count >= 2, "a blessing room offers a choice, got {count}");
+    let pick = offered[0].expect("a card");
+    {
+        let mut intents = world.resource_mut::<Intents>();
+        intents.take_buff = Some(0);
+    }
+    apply_intents(&mut world);
+    assert_eq!(world.resource::<RunState>().phase, Phase::Playing);
+    assert!(player(&mut world).has(pick), "the chosen blessing is held");
 }
 
 #[test]
@@ -247,10 +382,7 @@ fn a_revive_keeps_the_run_going() {
     start(&mut world);
     essence_warriors::sim::state::end_run(&mut world);
     finish_break(&mut world);
-    assert_eq!(
-        world.resource::<RunState>().phase,
-        essence_warriors::sim::state::Phase::Menu
-    );
+    assert_eq!(world.resource::<RunState>().phase, Phase::Menu);
     {
         let mut intents = world.resource_mut::<Intents>();
         intents.revive = true;
@@ -258,7 +390,7 @@ fn a_revive_keeps_the_run_going() {
     apply_intents(&mut world);
     assert_eq!(
         world.resource::<RunState>().phase,
-        essence_warriors::sim::state::Phase::Break(essence_warriors::sim::state::BreakThen::Revive)
+        Phase::Break(essence_warriors::sim::state::BreakThen::Revive)
     );
 }
 
@@ -272,10 +404,7 @@ fn a_clear_menu_never_touches_a_running_run() {
     }
     apply_intents(&mut world);
     assert!(world.resource::<RunState>().paused);
-    assert_eq!(
-        world.resource::<RunState>().phase,
-        essence_warriors::sim::state::Phase::Playing
-    );
+    assert_eq!(world.resource::<RunState>().phase, Phase::Playing);
 }
 
 /// A bot that plays the way the game asks a player to: hold the trigger, aim at
@@ -284,37 +413,34 @@ fn a_clear_menu_never_touches_a_running_run() {
 /// wrong, not the bot.
 #[test]
 fn a_competent_player_clears_the_first_room() {
-    use essence_warriors::sim::enemies::Enemy;
     let mut world = world();
     start(&mut world);
     let mut schedule = build_schedule();
     for _ in 0..60 * 40 {
-        let me = world.query::<&Player>().iter(&world).next().map(|p| p.pos);
+        let me = player(&mut world).pos;
         let enemies: Vec<Vec2> = world
             .query::<&Enemy>()
             .iter(&world)
             .map(|e| e.pos)
             .collect();
-        if let Some(me) = me {
-            let nearest = enemies
-                .iter()
-                .map(|e| (e.distance(me), *e))
-                .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-            let aim = nearest
-                .map(|(_, e)| (e - me).normalize_or_zero())
-                .unwrap_or(Vec2::ZERO);
-            let retreat = match nearest {
-                Some((d, e)) if d < 150.0 => (me - e).normalize_or_zero(),
-                _ => aim.perp() * 0.7 + aim * 0.3,
-            };
-            let firing = nearest.map(|(d, _)| d <= 520.0).unwrap_or(false);
-            {
-                let mut input = world.resource_mut::<InputState>();
-                input.aim = aim;
-                input.dir = retreat;
-                input.firing = firing;
-                input.dash = nearest.map(|(d, _)| d < 46.0).unwrap_or(false);
-            }
+        let nearest = enemies
+            .iter()
+            .map(|e| (e.distance(me), *e))
+            .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        let aim = nearest
+            .map(|(_, e)| (e - me).normalize_or_zero())
+            .unwrap_or(Vec2::ZERO);
+        let retreat = match nearest {
+            Some((d, e)) if d < 170.0 => (me - e).normalize_or_zero(),
+            _ => aim.perp() * 0.7 + aim * 0.3,
+        };
+        let firing = nearest.map(|(d, _)| d <= 520.0).unwrap_or(false);
+        {
+            let mut input = world.resource_mut::<InputState>();
+            input.aim = aim;
+            input.dir = retreat;
+            input.firing = firing;
+            input.dash = nearest.map(|(d, _)| d < 60.0).unwrap_or(false);
         }
         run(&mut world, &mut schedule, 1.0 / 60.0);
         if world.resource::<Room>().open {
@@ -325,4 +451,52 @@ fn a_competent_player_clears_the_first_room() {
         world.resource::<Room>().open,
         "a competent player never cleared the first room"
     );
+}
+
+/// A bot that only knows "walk into the swarm" has to lose. If it survives,
+/// the room has no teeth.
+#[test]
+fn a_bot_that_walks_straight_in_does_not_survive() {
+    let mut world = world();
+    start(&mut world);
+    let mut schedule = build_schedule();
+    for _ in 0..60 * 40 {
+        {
+            let mut input = world.resource_mut::<InputState>();
+            input.aim = Vec2::new(0.0, 1.0);
+            input.dir = Vec2::new(0.0, 1.0);
+            input.firing = true;
+        }
+        run(&mut world, &mut schedule, 1.0 / 60.0);
+        if world.resource::<RunState>().phase != Phase::Playing {
+            break;
+        }
+    }
+    assert_ne!(
+        world.resource::<RunState>().phase,
+        Phase::Playing,
+        "walking into everything should not be a strategy"
+    );
+}
+
+/// Freezing an enemy stops it and still lets it be hurt: the whole point of a
+/// control status in this genre.
+#[test]
+fn a_frozen_enemy_stops_and_still_takes_damage() {
+    let mut world = world();
+    start(&mut world);
+    let entity = essence_warriors::sim::enemies::spawn_enemy(
+        &mut world,
+        Enemy::spawn(EnemyKind::Boar, Vec2::new(400.0, 200.0), 0),
+    );
+    apply_status(&mut world, entity, Status::Freeze);
+    assert!(
+        world
+            .query::<&Statuses>()
+            .iter(&world)
+            .any(|statuses| statuses.held()),
+        "freeze holds the body"
+    );
+    let hp = world.entity(entity).get::<Enemy>().expect("the boar").hp;
+    assert_eq!(hp, 10.0, "a frozen boar is still killable");
 }

@@ -1,47 +1,85 @@
-//! Characters: six warriors, one passive and one active skill each. The whole
-//! roster is a table, so the armory screen and the sim read the same numbers
-//! and a new warrior costs one row.
+//! Characters: the archetype is the stat line. A knight is six hearts, five
+//! armor and no crit; a witch is three hearts, five armor and a deep energy
+//! pool. Each carries two skills on separate cooldowns, and both read from the
+//! table so the armory and the sim never disagree.
 
 use bevy_ecs::prelude::*;
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
-use super::state::{InputState, MAX_HP, Player, RunState, SfxCue, player_entity, queue_sfx};
+use super::state::{Player, RunState, SfxCue, player_entity, queue_sfx};
+use super::status::{self, Status};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CharacterId {
+    /// Six hearts, five armor, no crit. The one everyone starts with.
     Volt,
-    Bramble,
+    /// Five hearts, three armor, ten crit. Rolls out of trouble.
+    Rook,
+    /// Three hearts, five armor, a deep energy pool.
     Cinder,
-    Tide,
-    Quartz,
-    Null,
+    /// Four hearts, four armor, ten crit and a blade.
+    Shade,
+    /// One heart, nine armor. Dies to nothing, cannot be touched.
+    Warden,
+    /// Nine hearts, one armor, and it hits harder the closer it is to death.
+    Brute,
 }
 
 pub const ALL: [CharacterId; 6] = [
     CharacterId::Volt,
-    CharacterId::Bramble,
+    CharacterId::Rook,
     CharacterId::Cinder,
-    CharacterId::Tide,
-    CharacterId::Quartz,
-    CharacterId::Null,
+    CharacterId::Shade,
+    CharacterId::Warden,
+    CharacterId::Brute,
 ];
 
+/// The two skills a character has. Every skill is an answer to a situation the
+/// base kit does not cover.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skill {
-    /// Half the fire period for three seconds.
-    Overdrive,
-    /// One heart back.
-    Root,
-    /// A scalding ring that hurts and shoves everything close.
-    Emberburst,
-    /// A shock that shoves the room back and buys mercy frames.
-    Tidewall,
-    /// Mercy frames, paid for with a long cooldown.
-    Bulwark,
-    /// A free dash, cooldown refunded.
-    PhaseStep,
+    /// Fire both carried weapons at once, at the cost of a longer cooldown.
+    TwinShot,
+    /// A roll that passes through every bullet on screen.
+    Dodge,
+    /// Lightning that chains between bodies and stuns them.
+    Storm,
+    /// A dash and a slash, immune the whole way.
+    Blink,
+    /// Absorb every hit for a few seconds.
+    Aegis,
+    /// The closer to death, the harder the next hit lands.
+    Bloodlust,
+    /// An immovable object that takes the hits you would have.
+    Bastion,
+    /// Shots burn and the burn spreads.
+    Immolate,
+    /// Shots freeze and frozen bodies shatter.
+    Winter,
+    /// Heal a heart outright.
+    Mend,
+    /// Everything slows down while you move.
+    Surge,
+}
+
+impl Skill {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::TwinShot => "TWIN SHOT",
+            Self::Dodge => "DODGE",
+            Self::Storm => "STORM",
+            Self::Blink => "BLINK",
+            Self::Aegis => "AEGIS",
+            Self::Bloodlust => "BLOODLUST",
+            Self::Bastion => "BASTION",
+            Self::Immolate => "IMMOLATE",
+            Self::Winter => "WINTER",
+            Self::Mend => "MEND",
+            Self::Surge => "SURGE",
+        }
+    }
 }
 
 pub struct CharacterDef {
@@ -49,72 +87,127 @@ pub struct CharacterDef {
     pub name: &'static str,
     pub role: &'static str,
     pub price: i64,
+    pub hp: i32,
+    pub armor: i32,
+    /// The energy pool. It is ammunition, not a meter.
+    pub energy: i32,
+    /// Percent, added flatly to every gun picked up.
+    pub crit: i32,
+    /// The knife, when you are standing in something's face.
+    pub melee: i32,
+    /// The gun in hand at the start of a run.
+    pub weapon: WeaponId,
     pub skill: Skill,
-    pub skill_name: &'static str,
     pub skill_cd: f32,
+    pub skill2: Skill,
+    pub skill2_cd: f32,
     pub blurb: &'static str,
 }
+
+use super::weapons::WeaponId;
 
 pub const DEFS: [CharacterDef; 6] = [
     CharacterDef {
         id: CharacterId::Volt,
         name: "VOLT",
-        role: "GUNNER",
+        role: "SENTINEL",
         price: 0,
-        skill: Skill::Overdrive,
-        skill_name: "OVERDRIVE",
+        hp: 6,
+        armor: 5,
+        energy: 180,
+        crit: 5,
+        melee: 4,
+        weapon: WeaponId::Sparks,
+        skill: Skill::Aegis,
         skill_cd: 12.0,
-        blurb: "Fires a fifth faster. Skill: double rate for 3s.",
+        skill2: Skill::TwinShot,
+        skill2_cd: 16.0,
+        blurb: "Six hearts, five armor. Skill: eat every hit for a few seconds.",
     },
     CharacterDef {
-        id: CharacterId::Bramble,
-        name: "BRAMBLE",
-        role: "SCAVENGER",
-        price: 150,
-        skill: Skill::Root,
-        skill_name: "ROOT",
-        skill_cd: 20.0,
-        blurb: "Every kill feeds the weapon back. Skill: heal a heart.",
+        id: CharacterId::Rook,
+        name: "ROOK",
+        role: "ROLLER",
+        price: 2_000,
+        hp: 5,
+        armor: 3,
+        energy: 180,
+        crit: 10,
+        melee: 5,
+        weapon: WeaponId::Sparks,
+        skill: Skill::Dodge,
+        skill_cd: 2.5,
+        skill2: Skill::Blink,
+        skill2_cd: 9.0,
+        blurb: "Ten crit, three armor. Skill: a roll through every bullet.",
     },
     CharacterDef {
         id: CharacterId::Cinder,
         name: "CINDER",
         role: "PYROMANCER",
-        price: 260,
-        skill: Skill::Emberburst,
-        skill_name: "EMBERBURST",
+        price: 3_000,
+        hp: 3,
+        armor: 5,
+        energy: 240,
+        crit: 0,
+        melee: 3,
+        weapon: WeaponId::Sparks,
+        skill: Skill::Immolate,
+        skill_cd: 6.0,
+        skill2: Skill::Mend,
+        skill2_cd: 22.0,
+        blurb: "Three hearts, a deep pool. Skill: everything you touch burns.",
+    },
+    CharacterDef {
+        id: CharacterId::Shade,
+        name: "SHADE",
+        role: "BLADE",
+        price: 4_000,
+        hp: 4,
+        armor: 4,
+        energy: 180,
+        crit: 10,
+        melee: 5,
+        weapon: WeaponId::Thistle,
+        skill: Skill::Blink,
         skill_cd: 10.0,
-        blurb: "Shots scorch on impact. Skill: a burning ring.",
+        skill2: Skill::Surge,
+        skill2_cd: 12.0,
+        blurb: "Kills pay the skill back. Skill: a dash that cannot be hit.",
     },
     CharacterDef {
-        id: CharacterId::Tide,
-        name: "TIDE",
-        role: "SURFER",
-        price: 400,
-        skill: Skill::Tidewall,
-        skill_name: "TIDEWALL",
-        skill_cd: 11.0,
-        blurb: "The dash drags a wave. Skill: shove and mercy.",
+        id: CharacterId::Warden,
+        name: "WARDEN",
+        role: "PALISADE",
+        price: 12_000,
+        hp: 1,
+        armor: 9,
+        energy: 120,
+        crit: 0,
+        melee: 4,
+        weapon: WeaponId::Lance,
+        skill: Skill::Aegis,
+        skill_cd: 12.0,
+        skill2: Skill::Bastion,
+        skill2_cd: 14.0,
+        blurb: "One heart, nine armor. Skill: nothing touches you.",
     },
     CharacterDef {
-        id: CharacterId::Quartz,
-        name: "QUARTZ",
-        role: "WARDEN",
-        price: 600,
-        skill: Skill::Bulwark,
-        skill_name: "BULWARK",
-        skill_cd: 14.0,
-        blurb: "Starts every room with a block. Skill: 2.5s mercy.",
-    },
-    CharacterDef {
-        id: CharacterId::Null,
-        name: "NULL",
-        role: "PHASE",
-        price: 850,
-        skill: Skill::PhaseStep,
-        skill_name: "PHASE STEP",
-        skill_cd: 10.0,
-        blurb: "Shots pierce one more. Skill: free dash.",
+        id: CharacterId::Brute,
+        name: "BRUTE",
+        role: "BERSERKER",
+        price: 12_000,
+        hp: 9,
+        armor: 1,
+        energy: 120,
+        crit: 10,
+        melee: 5,
+        weapon: WeaponId::Sparks,
+        skill: Skill::Bloodlust,
+        skill_cd: 12.0,
+        skill2: Skill::Mend,
+        skill2_cd: 20.0,
+        blurb: "Nine hearts, one armor. Skill: the closer to death, the harder.",
     },
 ];
 
@@ -126,10 +219,15 @@ pub fn from_index(index: u8) -> Option<CharacterId> {
     ALL.get(index as usize).copied()
 }
 
-/// The passive a weapon build reads: fire period multiplier.
+/// The starter is always carried; everything else is bought.
+pub fn owns(data: &super::save::SaveData, id: CharacterId) -> bool {
+    def(id).price == 0 || data.characters.contains(&id)
+}
+
+/// Fire period multiplier from the character's own passive.
 pub fn period_scale(id: CharacterId) -> f32 {
     match id {
-        CharacterId::Volt => 0.8,
+        CharacterId::Rook => 0.92,
         _ => 1.0,
     }
 }
@@ -137,15 +235,16 @@ pub fn period_scale(id: CharacterId) -> f32 {
 /// Energy a kill hands back, so a scavenger runs dry far less often.
 pub fn kill_energy(id: CharacterId) -> f32 {
     match id {
-        CharacterId::Bramble => 14.0,
+        CharacterId::Rook => 6.0,
+        CharacterId::Brute => 4.0,
         _ => 0.0,
     }
 }
 
-/// Extra splash on every shot, the scorch a pyromancer leaves behind.
+/// Extra splash on every shot.
 pub fn scorch(id: CharacterId) -> f32 {
     match id {
-        CharacterId::Cinder => 34.0,
+        CharacterId::Cinder => 30.0,
         _ => 0.0,
     }
 }
@@ -153,81 +252,165 @@ pub fn scorch(id: CharacterId) -> f32 {
 /// Extra pierce on every shot.
 pub fn pierce_bonus(id: CharacterId) -> i32 {
     match id {
-        CharacterId::Null => 1,
+        CharacterId::Warden => 1,
         _ => 0,
     }
 }
 
-/// Blocks granted when a room opens.
-pub fn room_shield(id: CharacterId) -> i32 {
-    match id {
-        CharacterId::Quartz => 1,
-        _ => 0,
-    }
+/// Blocks granted when a room opens. Nobody starts with one: armor is earned
+/// from the Warden archetype or bought as a blessing.
+pub fn room_shield(_id: CharacterId) -> i32 {
+    0
 }
 
 /// The dash leaves a damaging wake.
 pub fn dash_wake(id: CharacterId) -> bool {
-    matches!(id, CharacterId::Tide)
+    matches!(id, CharacterId::Shade)
 }
 
-/// Spend the skill. The press edge is consumed here, so one tap is one cast.
+/// Crit bonuses from the character's passive.
+pub fn crit_bonus(id: CharacterId) -> f32 {
+    match id {
+        CharacterId::Rook | CharacterId::Shade => 0.10,
+        _ => 0.0,
+    }
+}
+
+/// Spend skill one. The press edge is consumed here, so one tap is one cast.
 pub fn use_skill(world: &mut World) {
     if !world.resource::<RunState>().playing() {
         return;
     }
-    if !world.resource::<InputState>().skill {
+    if !world.resource::<super::state::InputState>().skill {
         return;
     }
-    world.resource_mut::<InputState>().skill = false;
+    world.resource_mut::<super::state::InputState>().skill = false;
     let Some(entity) = player_entity(world) else {
         return;
     };
-    let (character, cd, pos, dash_dir) = {
+    let (character, cd, pos, facing) = {
         let player = world.get::<Player>(entity).expect("player");
         (
             player.character,
             player.skill_cd,
             player.pos,
-            player.dash_dir,
+            player.facing(aim_of(world), dir_of(world)),
         )
     };
     if cd > 0.0 {
         return;
     }
-    let input = *world.resource::<InputState>();
-    let facing = if input.aim.length_squared() > 0.04 {
-        input.aim.normalize_or_zero()
-    } else if input.dir.length_squared() > 0.04 {
-        input.dir.normalize_or_zero()
-    } else {
-        dash_dir
-    };
-    match def(character).skill {
-        Skill::Overdrive => with_player(world, |p| p.overdrive_t = 3.0),
-        Skill::Root => with_player(world, |p| p.hp = (p.hp + 1).min(MAX_HP)),
-        Skill::Emberburst => {
-            super::combat::shockwave(world, pos, 155.0, 20.0, 520.0);
-            with_player(world, |p| p.invuln = p.invuln.max(0.35));
-        }
-        Skill::Tidewall => {
-            super::combat::shockwave(world, pos, 205.0, 9.0, 720.0);
-            with_player(world, |p| p.invuln = p.invuln.max(1.2));
-        }
-        Skill::Bulwark => with_player(world, |p| p.invuln = p.invuln.max(2.5)),
-        Skill::PhaseStep => with_player(world, |p| {
-            p.dash_dir = if facing.length_squared() > 0.04 {
-                facing
-            } else {
-                Vec2::new(0.0, -1.0)
-            };
-            p.dash_t = super::state::DASH_TIME;
-            p.dash_cd = 0.0;
-            p.invuln = p.invuln.max(0.45);
-        }),
-    }
-    with_player(world, |p| p.skill_cd = def(character).skill_cd);
+    cast(world, def(character).skill, pos, facing);
+    let cd = def(character).skill_cd * super::buffs::cooldown_scale(world);
+    with_player(world, |p| p.skill_cd = cd);
     queue_sfx(world, SfxCue::Skill);
+}
+
+/// Spend skill two.
+pub fn use_skill2(world: &mut World) {
+    if !world.resource::<RunState>().playing() {
+        return;
+    }
+    if !world.resource::<super::state::InputState>().skill2 {
+        return;
+    }
+    world.resource_mut::<super::state::InputState>().skill2 = false;
+    let Some(entity) = player_entity(world) else {
+        return;
+    };
+    let (character, cd, pos, facing) = {
+        let player = world.get::<Player>(entity).expect("player");
+        (
+            player.character,
+            player.skill2_cd,
+            player.pos,
+            player.facing(aim_of(world), dir_of(world)),
+        )
+    };
+    if cd > 0.0 {
+        return;
+    }
+    cast(world, def(character).skill2, pos, facing);
+    let cd = def(character).skill2_cd * super::buffs::cooldown_scale(world);
+    with_player(world, |p| p.skill2_cd = cd);
+    queue_sfx(world, SfxCue::Skill);
+}
+
+/// The two cooldowns tick down, along with the fire rate window.
+pub fn skill_system(world: &mut World) {
+    if !world.resource::<RunState>().playing() {
+        return;
+    }
+    let dt = world.resource::<repame_sim::SimTime>().delta_secs;
+    with_player(world, |p| {
+        p.skill_cd = (p.skill_cd - dt).max(0.0);
+        p.skill2_cd = (p.skill2_cd - dt).max(0.0);
+        p.overdrive_t = (p.overdrive_t - dt).max(0.0);
+        p.melee_cd = (p.melee_cd - dt).max(0.0);
+    });
+}
+
+fn aim_of(world: &World) -> Vec2 {
+    world.resource::<super::state::InputState>().aim
+}
+
+fn dir_of(world: &World) -> Vec2 {
+    world.resource::<super::state::InputState>().dir
+}
+
+/// Every skill lands here, so they all read the same way on screen.
+fn cast(world: &mut World, skill: Skill, pos: Vec2, facing: Vec2) {
+    match skill {
+        Skill::Aegis => with_player(world, |p| p.invuln = p.invuln.max(2.0)),
+        Skill::TwinShot => {
+            with_player(world, |p| p.overdrive_t = 3.0);
+        }
+        Skill::Dodge => {
+            with_player(world, |p| {
+                p.dash_dir = facing;
+                p.dash_t = 0.2;
+                p.invuln = p.invuln.max(0.35);
+            });
+            status::clear_bullets(world, true);
+        }
+        Skill::Blink => {
+            with_player(world, |p| {
+                p.dash_dir = facing;
+                p.dash_t = 0.2;
+                p.invuln = p.invuln.max(0.5);
+            });
+            super::combat::shockwave(world, pos, 60.0, 16.0, 420.0);
+        }
+        Skill::Storm => {
+            super::combat::chain_storm(world, pos, 4, 14.0, Status::Stun);
+        }
+        Skill::Bastion => {
+            with_player(world, |p| p.armor = p.max_armor);
+            status::clear_bullets(world, true);
+        }
+        Skill::Immolate => {
+            super::combat::shockwave(world, pos, 150.0, 18.0, 420.0);
+            for (entity, _) in super::combat::in_radius(world, pos, 150.0) {
+                super::enemies::apply_status(world, entity, Status::Burn);
+            }
+        }
+        Skill::Winter => {
+            for (entity, _) in super::combat::in_radius(world, pos, 180.0) {
+                super::enemies::apply_status(world, entity, Status::Freeze);
+            }
+            status::clear_bullets(world, true);
+        }
+        Skill::Bloodlust => {
+            with_player(world, |p| p.overdrive_t = 4.0);
+        }
+        Skill::Mend => {
+            with_player(world, |p| p.hp = (p.hp + 2).min(p.max_hp));
+        }
+        Skill::Surge => {
+            with_player(world, |p| p.overdrive_t = 2.5);
+            super::combat::shockwave(world, pos, 90.0, 6.0, 300.0);
+        }
+    }
 }
 
 fn with_player(world: &mut World, edit: impl FnOnce(&mut Player)) {
@@ -237,14 +420,16 @@ fn with_player(world: &mut World, edit: impl FnOnce(&mut Player)) {
     }
 }
 
-/// The cooldown ticking down, and the overdrive window running out.
-pub fn skill_system(world: &mut World) {
-    if !world.resource::<RunState>().playing() {
-        return;
+impl Player {
+    /// The direction the warrior is looking: the aim if there is one, the walk
+    /// if not, so a skill cast while standing still still goes somewhere.
+    pub fn facing(&self, aim: Vec2, dir: Vec2) -> Vec2 {
+        if aim.length_squared() > 0.04 {
+            aim.normalize_or_zero()
+        } else if dir.length_squared() > 0.04 {
+            dir.normalize_or_zero()
+        } else {
+            Vec2::new(0.0, -1.0)
+        }
     }
-    let dt = world.resource::<repame_sim::SimTime>().delta_secs;
-    with_player(world, |p| {
-        p.skill_cd = (p.skill_cd - dt).max(0.0);
-        p.overdrive_t = (p.overdrive_t - dt).max(0.0);
-    });
 }

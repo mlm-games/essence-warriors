@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use bevy_ecs::prelude::*;
 use glam::Vec2;
+use repose_core::Dp;
 use repose_core::prelude::{Modifier, View};
 use repose_ui::ViewExt as _;
 use repose_ui::{Box as RBox, Spacer, ZStack};
@@ -17,7 +18,7 @@ use crate::sim::heroes;
 use crate::sim::progression;
 use crate::sim::rooms::{self, Reward};
 use crate::sim::save::SaveGame;
-use crate::sim::state::{BreakThen, Panel, Phase, Pops, RunState};
+use crate::sim::state::{BreakThen, Panel, Phase, Player, Pops, RunState};
 use crate::sim::weapons;
 use palette::{CREAM, label, rect};
 
@@ -38,6 +39,7 @@ pub enum UiAction {
     Warriors,
     Armory,
     Back,
+    TakeBuff(u8),
     SelectCharacter(u8),
     BuyCharacter(u8),
     BuyWeapon(u8),
@@ -70,13 +72,13 @@ pub struct DashButton {
 
 pub type DashHandle = Rc<RefCell<DashButton>>;
 
-/// The skill button: pressed, because a skill is a tap.
+/// A tapped action button: the two skills and the weapon swap.
 #[derive(Clone, Default)]
-pub struct SkillButton {
+pub struct TapButton {
     pub pressed: bool,
 }
 
-pub type SkillHandle = Rc<RefCell<SkillButton>>;
+pub type TapHandle = Rc<RefCell<TapButton>>;
 
 /// One warrior on the roster row.
 #[derive(Clone)]
@@ -85,6 +87,11 @@ pub struct CharCard {
     pub role: &'static str,
     pub blurb: &'static str,
     pub skill: &'static str,
+    pub skill2: &'static str,
+    pub hp: i32,
+    pub armor: i32,
+    pub energy: i32,
+    pub crit: i32,
     pub price: i64,
     pub owned: bool,
     pub selected: bool,
@@ -97,7 +104,8 @@ pub struct ArmCard {
     pub blurb: &'static str,
     pub price: i64,
     pub owned: bool,
-    pub forge: u32,
+    pub picks: u32,
+    pub needed: u32,
 }
 
 /// A door on the arena wall, and what it pays.
@@ -112,26 +120,34 @@ pub struct DoorBadge {
 #[derive(Clone)]
 pub struct SharedUi {
     pub score: i32,
+    pub coins: i32,
     pub best: u32,
     pub record: bool,
     pub hp: i32,
     pub max_hp: i32,
-    pub shield: i32,
+    pub armor: i32,
+    pub max_armor: i32,
+    pub energy: f32,
+    pub energy_max: f32,
+    pub crit: f32,
     pub floor: u32,
     pub stage: u32,
     pub loop_: u32,
     pub remaining: u32,
+    /// The gun in hand, and the one behind it.
     pub weapon: String,
     pub weapon_tier: &'static str,
     pub weapon_props: Vec<&'static str>,
-    pub energy: f32,
-    /// The buffs in the two slots, in the order the HUD shows them.
-    pub buffs: Vec<&'static str>,
+    pub offhand: String,
+    pub buffs: Vec<(&'static str, &'static str)>,
+    pub buff_free: usize,
     pub character: &'static str,
     pub skill_name: &'static str,
-    /// Seconds left on the skill cooldown.
     pub skill_cd: f32,
     pub skill_max: f32,
+    pub skill2_name: &'static str,
+    pub skill2_cd: f32,
+    pub skill2_max: f32,
     /// Banked essence, for the menus.
     pub bank: i64,
     pub chars: Vec<CharCard>,
@@ -139,6 +155,8 @@ pub struct SharedUi {
     pub doors: Vec<DoorBadge>,
     pub banner: Option<(String, f32)>,
     pub room_open: bool,
+    /// The buff offer, when one is open.
+    pub offer: Vec<(&'static str, &'static str)>,
     /// The opening-floor control hint, up until the player has the idea.
     pub hint: bool,
     pub muted: bool,
@@ -154,7 +172,9 @@ pub struct SharedUi {
     pub move_stick: TouchHandle,
     pub aim: TouchHandle,
     pub dash_btn: DashHandle,
-    pub skill_btn: SkillHandle,
+    pub skill_btn: TapHandle,
+    pub skill2_btn: TapHandle,
+    pub swap_btn: TapHandle,
     /// Score popups, lifted and faded by the view.
     pub pops: Vec<PopView>,
 }
@@ -163,11 +183,16 @@ impl Default for SharedUi {
     fn default() -> Self {
         Self {
             score: 0,
+            coins: 0,
             best: 0,
             record: false,
-            hp: 0,
-            max_hp: 3,
-            shield: 0,
+            hp: 6,
+            max_hp: 6,
+            armor: 5,
+            max_armor: 5,
+            energy: 1.0,
+            energy_max: 1.0,
+            crit: 0.05,
             floor: 1,
             stage: 1,
             loop_: 0,
@@ -175,18 +200,23 @@ impl Default for SharedUi {
             weapon: String::new(),
             weapon_tier: "COMMON",
             weapon_props: Vec::new(),
-            energy: 0.0,
+            offhand: String::new(),
             buffs: Vec::new(),
+            buff_free: crate::sim::state::BUFF_SLOTS,
             character: "VOLT",
-            skill_name: "OVERDRIVE",
+            skill_name: "AEGIS",
             skill_cd: 0.0,
             skill_max: 1.0,
+            skill2_name: "TWIN SHOT",
+            skill2_cd: 0.0,
+            skill2_max: 1.0,
             bank: 0,
             chars: Vec::new(),
             arms: Vec::new(),
             doors: Vec::new(),
             banner: None,
             room_open: false,
+            offer: Vec::new(),
             hint: false,
             muted: false,
             paused: false,
@@ -200,6 +230,8 @@ impl Default for SharedUi {
             aim: Default::default(),
             dash_btn: Default::default(),
             skill_btn: Default::default(),
+            skill2_btn: Default::default(),
+            swap_btn: Default::default(),
             pops: Vec::new(),
         }
     }
@@ -220,6 +252,7 @@ pub fn sync_shared_ui(world: &mut World, ui: &mut SharedUi) {
         return;
     };
     ui.score = run.essence;
+    ui.coins = run.coins;
     ui.best = run.best;
     ui.record = run.record;
     ui.floor = run.floor;
@@ -233,43 +266,56 @@ pub fn sync_shared_ui(world: &mut World, ui: &mut SharedUi) {
     ui.revive_pending = run.revive_pending;
     ui.revives_left = run.revives_left;
     ui.hint = run.floor == 1 && run.remaining > 0 && run.loop_ == 0 && run.kills < 2;
+    ui.offer = run
+        .offer
+        .iter()
+        .flatten()
+        .map(|buff| (buff.name(), buff.blurb()))
+        .collect();
 
-    if let Some(player) = world
-        .query::<&crate::sim::state::Player>()
-        .iter(world)
-        .next()
-        .copied()
-    {
+    if let Some(player) = world.query::<&Player>().iter(world).next().copied() {
+        let slot = player.weapon();
         ui.hp = player.hp;
-        ui.max_hp = crate::sim::state::MAX_HP;
-        ui.shield = player.shield;
-        ui.weapon = player.weapon.name().to_string();
-        ui.weapon_tier = player.tier.name();
-        ui.weapon_props = player
-            .props
-            .iter()
-            .flatten()
-            .map(|prop| prop.name())
-            .collect();
-        ui.energy = player.energy / weapons::def(player.weapon).energy_max;
+        ui.max_hp = player.max_hp;
+        ui.armor = player.armor;
+        ui.max_armor = player.max_armor;
+        ui.energy = player.energy / player.energy_max().max(1.0);
+        ui.energy_max = player.energy_max();
+        ui.crit = player.crit;
+        ui.weapon = slot.id.name().to_string();
+        ui.weapon_tier = slot.tier.name();
+        ui.weapon_props = slot.prop.iter().map(|prop| prop.name()).collect();
+        let off = player.weapons[player.other()];
+        ui.offhand = off.id.name().to_string();
         ui.buffs = player
             .buffs
             .iter()
             .flatten()
-            .map(|buff| buff.name())
+            .map(|buff| (buff.name(), buff.blurb()))
             .collect();
-        ui.character = heroes::def(player.character).name;
-        ui.skill_name = heroes::def(player.character).skill_name;
-        ui.skill_max = heroes::def(player.character).skill_cd;
+        ui.buff_free = crate::sim::state::BUFF_SLOTS - player.buff_count();
+        let def = heroes::def(player.character);
+        ui.character = def.name;
+        ui.skill_name = def.skill.name();
         ui.skill_cd = player.skill_cd;
+        ui.skill_max = def.skill_cd;
+        ui.skill2_name = def.skill2.name();
+        ui.skill2_cd = player.skill2_cd;
+        ui.skill2_max = def.skill2_cd;
     } else {
-        let character = heroes::def(run.character);
-        ui.hp = crate::sim::state::MAX_HP;
-        ui.max_hp = crate::sim::state::MAX_HP;
-        ui.character = character.name;
-        ui.skill_name = character.skill_name;
-        ui.skill_max = character.skill_cd;
-        ui.skill_cd = 0.0;
+        let def = heroes::def(run.character);
+        ui.hp = def.hp;
+        ui.max_hp = def.hp;
+        ui.armor = def.armor;
+        ui.max_armor = def.armor;
+        ui.energy = 1.0;
+        ui.energy_max = def.energy as f32;
+        ui.crit = def.crit as f32 / 100.0;
+        ui.character = def.name;
+        ui.skill_name = def.skill.name();
+        ui.skill_max = def.skill_cd;
+        ui.skill2_name = def.skill2.name();
+        ui.skill2_max = def.skill2_cd;
     }
 
     let (bank, chars, arms) = {
@@ -286,9 +332,14 @@ pub fn sync_shared_ui(world: &mut World, ui: &mut SharedUi) {
                     name: def.name,
                     role: def.role,
                     blurb: def.blurb,
-                    skill: def.skill_name,
+                    skill: def.skill.name(),
+                    skill2: def.skill2.name(),
+                    hp: def.hp,
+                    armor: def.armor,
+                    energy: def.energy,
+                    crit: def.crit,
                     price: def.price,
-                    owned: progression::owns_character(&save.data, *id),
+                    owned: heroes::owns(&save.data, *id),
                     selected: *id == selected,
                 }
             })
@@ -300,7 +351,8 @@ pub fn sync_shared_ui(world: &mut World, ui: &mut SharedUi) {
                 blurb: id.blurb(),
                 price: progression::weapon_price(*id),
                 owned: progression::owns_weapon(&save.data, *id),
-                forge: progression::forge_progress(&save.data, *id),
+                picks: progression::forge_progress(&save.data, *id),
+                needed: weapons::TIERS[2].forge_picks(),
             })
             .collect();
         (save.data.essence, chars, arms)
@@ -344,8 +396,7 @@ pub fn sync_shared_ui(world: &mut World, ui: &mut SharedUi) {
     }
 }
 
-/// One score popup: world position, remaining life and essence gained, in sim
-/// terms.
+/// One score popup: world position, remaining life and essence gained.
 #[derive(Clone, Copy)]
 pub struct PopView {
     pub pos: [f32; 2],
@@ -391,6 +442,40 @@ fn pops(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
     ZStack(Modifier::new().fill_max_size()).child(children)
 }
 
+/// The three cards a blessing room puts in front of the player.
+pub fn compose_buff_offer(ui: &SharedUi, s: f32, vp: [f32; 2], sink: &Sink) -> View {
+    let cards: Vec<View> = ui
+        .offer
+        .iter()
+        .enumerate()
+        .map(|(index, (name, blurb))| menus::buff_card(ui, s, vp, name, blurb, index as u8, sink))
+        .collect();
+    RBox(
+        Modifier::new()
+            .fill_max_size()
+            .background(palette::SCRIM)
+            .input_blocker(),
+    )
+    .child(
+        RBox(Modifier::new().align_self_center()).child(
+            repose_ui::Column(
+                Modifier::new()
+                    .gap(Dp(14.0 * s))
+                    .align_items(repose_core::prelude::AlignItems::CENTER),
+            )
+            .child((
+                label(Modifier::new(), "TAKE A BLESSING", 34.0, CREAM, s),
+                repose_ui::Row(
+                    Modifier::new()
+                        .gap(Dp(14.0 * s))
+                        .align_items(repose_core::prelude::AlignItems::CENTER),
+                )
+                .child(cards),
+            )),
+        ),
+    )
+}
+
 /// Root view: world viewport, HUD and touch layer, menu panels on top.
 pub fn compose_root(ui: &SharedUi, sink: Sink) -> View {
     let s = ui.ui_scale();
@@ -405,6 +490,7 @@ pub fn compose_root(ui: &SharedUi, sink: Sink) -> View {
             Panel::Armory => menus::compose_armory(ui, s, vp, &sink),
             Panel::None => touch.clone(),
         },
+        Phase::Choosing => compose_buff_offer(ui, s, vp, &sink),
         // The ad is up but the SDK has not answered: the death panel stays
         // with the revive button gone, so the wait reads as loading.
         Phase::Break(BreakThen::Revive) if ui.revive_pending => {

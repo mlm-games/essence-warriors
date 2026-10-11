@@ -19,7 +19,8 @@ use repose_ui::{Box as RBox, Spacer, ViewExt as _, ZStack};
 use crate::sim::arena::Arena;
 use crate::sim::enemies::{Enemy, EnemyKind, def, is_boss};
 use crate::sim::rooms::{Reward, Room};
-use crate::sim::state::{Bullet, Essence, EssencePickup, PLAYER_R, Player, Pops, RunState};
+use crate::sim::state::{Bullet, Chest, Drop, PLAYER_R, Pickup, Player, Pops, RunState};
+use crate::sim::status::Statuses;
 use crate::sim::weapons::{Prop, Tier};
 use crate::ui::palette::{self, label, rect};
 
@@ -130,19 +131,19 @@ impl Rigs {
         s: f32,
         layers: &mut Vec<View>,
     ) {
-        let Some((pos, invuln, shield, dashing)) = world
+        let Some((pos, invuln, armor, dashing)) = world
             .query::<&Player>()
             .iter(world)
             .next()
-            .map(|p| (p.pos, p.invuln, p.shield, p.dash_t > 0.0))
+            .map(|p| (p.pos, p.invuln, p.armor > 0, p.dash_t > 0.0))
         else {
             return;
         };
         if dashing {
             layers.push(ring(vp, s, pos, PLAYER_R * 1.8, palette::CYAN));
         }
-        if shield > 0 {
-            layers.push(ring(vp, s, pos, PLAYER_R * 1.35, palette::GOLD));
+        if armor {
+            layers.push(ring(vp, s, pos, PLAYER_R * 1.3, palette::SKY_DEEP));
         }
         layers.push(disc(vp, s, pos, PLAYER_R * 2.0, palette::CREAM));
         for index in 0..self.player.hosts.len() {
@@ -175,27 +176,38 @@ impl Rigs {
         s: f32,
         layers: &mut Vec<View>,
     ) {
+        let statuses: Vec<Statuses> = world.query::<&Statuses>().iter(world).copied().collect();
         let mut q = world.query::<&Enemy>();
-        let seen: Vec<(Vec2, EnemyKind, f32, f32, bool, bool)> = q
+        let seen: Vec<(Vec2, EnemyKind, f32, f32, bool, bool, bool, bool)> = q
             .iter(world)
-            .map(|enemy| {
+            .enumerate()
+            .map(|(index, enemy)| {
+                let status = statuses.get(index).copied().unwrap_or_default();
                 (
                     enemy.pos,
                     enemy.kind,
                     enemy.teleg,
                     enemy.hit_flash,
-                    enemy.burn_t > 0.0,
-                    enemy.slow_t > 0.0,
+                    enemy.champion,
+                    status.burn_t > 0.0,
+                    status.freeze_t > 0.0 || status.stun_t > 0.0,
+                    status.poison_t > 0.0,
                 )
             })
             .collect();
-        for (pos, kind, teleg, flash, burning, slowed) in seen {
+        for (pos, kind, teleg, flash, champion, burning, chilled, poisoned) in seen {
             let radius = def(kind).radius;
             let mut colour = enemy_colour(kind);
+            if champion {
+                colour = palette::mix(colour, palette::PINK, 0.6);
+            }
             if burning {
                 colour = palette::mix(colour, palette::CORAL, 0.55);
             }
-            if slowed {
+            if chilled {
+                colour = palette::mix(colour, palette::CYAN, 0.55);
+            }
+            if poisoned {
                 colour = palette::mix(colour, palette::GREEN, 0.45);
             }
             if flash > 0.0 {
@@ -255,6 +267,7 @@ impl Rigs {
         }
     }
 
+    /// Coins, energy orbs, potions and dropped guns, plus the chest itself.
     fn essence_layers(
         &self,
         world: &mut World,
@@ -263,21 +276,52 @@ impl Rigs {
         s: f32,
         layers: &mut Vec<View>,
     ) {
-        let mut q = world.query::<&Essence>();
-        let seen: Vec<(Vec2, EssencePickup)> = q.iter(world).map(|e| (e.pos, e.pickup)).collect();
+        let chests: Vec<(Vec2, bool)> = world
+            .query::<&Chest>()
+            .iter(world)
+            .map(|chest| (chest.pos, chest.opened))
+            .collect();
+        for (pos, opened) in chests {
+            layers.push(disc(
+                vp,
+                s,
+                pos,
+                64.0,
+                if opened {
+                    palette::mix(palette::GOLD, palette::INK, 0.55)
+                } else {
+                    palette::GOLD
+                },
+            ));
+            layers.push(disc(
+                vp,
+                s,
+                pos + Vec2::new(0.0, -8.0),
+                22.0,
+                palette::CREAM,
+            ));
+        }
+        let mut q = world.query::<&Drop>();
+        let seen: Vec<(Vec2, Pickup)> = q.iter(world).map(|d| (d.pos, d.pickup)).collect();
         for (index, (pos, pickup)) in seen.iter().enumerate() {
             match pickup {
-                EssencePickup::Essence { .. } => {
-                    layers.push(box_(self.coins.at(index), *pos, 40.0, vp, s, ctx));
+                Pickup::Coin { .. } => {
+                    layers.push(box_(self.coins.at(index), *pos, 34.0, vp, s, ctx));
                 }
-                EssencePickup::Heart => {
-                    layers.push(disc(vp, s, *pos, 34.0, palette::CORAL));
-                    layers.push(disc(vp, s, *pos, 14.0, palette::CREAM));
+                Pickup::Energy { .. } => {
+                    layers.push(disc(vp, s, *pos, 22.0, palette::CYAN));
                 }
-                EssencePickup::Weapon { id, tier, props } => {
-                    layers.push(ring(vp, s, *pos, 34.0, tier_colour(*tier)));
-                    layers.push(disc(vp, s, *pos, 22.0, tier_colour(*tier)));
-                    layers.push(weapon_badge(vp, s, *pos, id.name(), props));
+                Pickup::Heart => {
+                    layers.push(disc(vp, s, *pos, 30.0, palette::CORAL));
+                    layers.push(disc(vp, s, *pos, 12.0, palette::CREAM));
+                }
+                Pickup::Potion { .. } => {
+                    layers.push(disc(vp, s, *pos, 26.0, palette::GREEN));
+                }
+                Pickup::Weapon(slot) => {
+                    layers.push(ring(vp, s, *pos, 32.0, tier_colour(slot.tier)));
+                    layers.push(disc(vp, s, *pos, 20.0, tier_colour(slot.tier)));
+                    layers.push(weapon_badge(vp, s, *pos, slot.id.name(), slot.prop));
                 }
             }
         }
@@ -335,7 +379,7 @@ impl Rigs {
             } else {
                 palette::mix(palette::INK, palette::SKY_DEEP, 0.6)
             };
-            let pulse = if room.open && door.reward == Reward::Parts {
+            let pulse = if room.open && matches!(door.reward, Reward::Parts | Reward::Weapon) {
                 2.0
             } else {
                 0.0
@@ -450,13 +494,11 @@ fn capsule(vp: [f32; 2], s: f32, from: Vec2, to: Vec2, width: f32, colour: Color
 
 /// The weapon a dropped gun carries, spelled out so the player can read the
 /// tier and its properties off the floor.
-fn weapon_badge(vp: [f32; 2], s: f32, at: Vec2, name: &str, props: &[Option<Prop>]) -> View {
-    let props: Vec<String> = props
-        .iter()
-        .flatten()
-        .map(|prop| prop.name().to_string())
-        .collect();
-    let text = format!("{} · {}", name, props.join(" "));
+fn weapon_badge(vp: [f32; 2], s: f32, at: Vec2, name: &str, prop: Option<Prop>) -> View {
+    let text = match prop {
+        Some(prop) => format!("{} · {}", name, prop.name()),
+        None => name.to_string(),
+    };
     RBox(
         rect(
             vp,
@@ -543,11 +585,13 @@ fn ring(vp: [f32; 2], s: f32, at: Vec2, radius: f32, colour: Color) -> View {
 
 fn enemy_colour(kind: EnemyKind) -> Color {
     match kind {
-        EnemyKind::Wisp | EnemyKind::Mote => palette::CYAN,
-        EnemyKind::Spitter => palette::CORAL,
-        EnemyKind::Ram => palette::PINK,
-        EnemyKind::Bloom => palette::GREEN,
-        EnemyKind::Weaver => palette::GOLD,
+        EnemyKind::Grunt => palette::CREAM,
+        EnemyKind::Boar => palette::CORAL,
+        EnemyKind::Shaman => palette::GREEN,
+        EnemyKind::Cactus => palette::GOLD,
+        EnemyKind::Flower => palette::PINK,
+        EnemyKind::Giant => palette::SKY_DEEP,
+        EnemyKind::EliteArcher => palette::mix(palette::CORAL, palette::PINK, 0.5),
         EnemyKind::Kiln | EnemyKind::Spire | EnemyKind::King => {
             palette::mix(palette::GOLD, palette::CORAL, 0.5)
         }
@@ -556,8 +600,10 @@ fn enemy_colour(kind: EnemyKind) -> Color {
 
 fn tier_colour(tier: Tier) -> Color {
     match tier {
-        Tier::Common => palette::CYAN,
-        Tier::Rare => palette::PINK,
+        Tier::Common => palette::CREAM,
+        Tier::Uncommon => palette::GREEN,
+        Tier::Rare => palette::CYAN,
+        Tier::VeryRare => palette::PINK,
         Tier::Epic => palette::GOLD,
     }
 }
@@ -567,7 +613,7 @@ fn reward_colour(reward: Reward) -> Color {
         Reward::Cache => palette::GOLD,
         Reward::Weapon => palette::CYAN,
         Reward::Buff => palette::GREEN,
-        Reward::Heart => palette::CORAL,
+        Reward::Energy => palette::CYAN,
         Reward::Parts => palette::PINK,
     }
 }

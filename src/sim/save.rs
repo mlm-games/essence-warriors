@@ -17,7 +17,7 @@ const APP: &str = "essence-warriors.json";
 /// The cloud key `Bridge.storage` holds this save under.
 pub const CLOUD_KEY: &str = "essence_warriors_save";
 /// Bumping this drops fields a newer schema no longer understands.
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SaveData {
@@ -45,7 +45,12 @@ pub struct SaveData {
     /// Weapons taken to the armory by the forge or bought outright.
     #[serde(default)]
     pub weapons: Vec<WeaponId>,
-    /// Shots fired per weapon, by lowercase name, so the forge can count.
+    /// Times a weapon has been picked up, by lowercase name, so the forge can
+    /// count toward its rarity-scaled requirement.
+    #[serde(default)]
+    pub picks: BTreeMap<String, u32>,
+    /// Shots fired per weapon, kept for the armory's "how much have I used it"
+    /// line.
     #[serde(default)]
     pub uses: BTreeMap<String, u32>,
 }
@@ -164,6 +169,12 @@ impl SaveGame {
         self.field(cloud, "uses", |data, value: BTreeMap<String, u32>| {
             for (key, count) in value {
                 let entry = data.uses.entry(key).or_insert(0);
+                *entry = (*entry).max(count);
+            }
+        });
+        self.field(cloud, "picks", |data, value: BTreeMap<String, u32>| {
+            for (key, count) in value {
+                let entry = data.picks.entry(key).or_insert(0);
                 *entry = (*entry).max(count);
             }
         });

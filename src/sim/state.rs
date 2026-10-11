@@ -12,26 +12,36 @@ use super::heroes::CharacterId;
 use super::platform::Platform;
 use super::rooms::{self, Reward, RoomKind};
 use super::save::SaveGame;
-use super::weapons::{self, Prop, Tier, WeaponId};
+use super::status::Statuses;
+use super::weapons::{Prop, Tier, WeaponId};
 
 /// The fixed design view, in design units.
 pub const WORLD: [f32; 2] = [960.0, 540.0];
 pub const MAX_FLOOR: u32 = 5;
 /// What a rewarded revive pays back.
 pub const REVIVE_SECONDS: f32 = 15.0;
-pub const PLAYER_R: f32 = 17.0;
+pub const PLAYER_R: f32 = 16.0;
 pub const PLAYER_SPEED: f32 = 380.0;
 pub const DASH_SPEED: f32 = 940.0;
 pub const DASH_TIME: f32 = 0.16;
-pub const DASH_CD: f32 = 7.0;
-pub const INVULN: f32 = 0.9;
-pub const MAX_HP: i32 = 3;
+pub const DASH_CD: f32 = 3.2;
+pub const INVULN: f32 = 0.55;
+/// A hit costs this much armor before it costs a heart.
+pub const ARMOR_REGEN_DELAY: f32 = 3.0;
+pub const ARMOR_REGEN_RATE: f32 = 1.0;
+/// The knife swipe when you are standing in something's face.
+pub const MELEE_RANGE: f32 = 46.0;
+pub const MELEE_COOLDOWN: f32 = 0.45;
 /// Score popup lifetime, seconds.
 pub const POP_LIFE: f32 = 0.7;
 /// Pickup burst ring lifetime, seconds.
 pub const BURST_LIFE: f32 = 0.32;
 /// The revival is offered once per run.
 pub const MAX_REVIVES: i32 = 1;
+/// How many buffs a run can carry at once.
+pub const BUFF_SLOTS: usize = 7;
+/// How many the player chooses between.
+pub const BUFF_CHOICES: usize = 3;
 
 /// Interstitial placement ids, the keys `playgama-bridge-config.json` maps.
 pub const PLACEMENT_GAME_OVER: &str = "game_over";
@@ -41,6 +51,8 @@ pub const PLACEMENT_REVIVE: &str = "revive";
 pub enum Phase {
     Menu,
     Playing,
+    /// A buff offer is open: the world is paused behind three cards.
+    Choosing,
     Break(BreakThen),
 }
 
@@ -76,7 +88,10 @@ pub struct RunState {
     pub remaining: u32,
     /// The room's boss is dead: the gate is open.
     pub boss_down: bool,
+    /// Essence and coins are both currencies; essence leaves with the run,
+    /// coins are spent inside it.
     pub essence: i32,
+    pub coins: i32,
     pub best: u32,
     /// The run that just ended set a new best room.
     pub record: bool,
@@ -88,6 +103,10 @@ pub struct RunState {
     pub character: CharacterId,
     /// Shots pulled per weapon this run, folded into the forge at the end.
     pub used: [u32; 5],
+    /// The three buffs on offer while `Phase::Choosing`.
+    pub offer: [Option<BuffId>; BUFF_CHOICES],
+    /// How many buff rooms this run has already paid out.
+    pub buffs_taken: u32,
 }
 
 impl Default for RunState {
@@ -104,6 +123,7 @@ impl Default for RunState {
             remaining: 0,
             boss_down: false,
             essence: 0,
+            coins: 0,
             best: 0,
             revives_left: MAX_REVIVES,
             transition: false,
@@ -112,6 +132,8 @@ impl Default for RunState {
             record: false,
             character: CharacterId::Volt,
             used: [0; 5],
+            offer: [None; BUFF_CHOICES],
+            buffs_taken: 0,
         }
     }
 }
@@ -130,56 +152,132 @@ impl RunState {
     }
 }
 
+/// One carried gun. A run holds two and swaps between them, which is the whole
+/// reason a chest full of guns matters.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct WeaponSlot {
+    pub id: WeaponId,
+    pub tier: Tier,
+    /// The one attachment a weapon can carry.
+    pub prop: Option<Prop>,
+}
+
+impl WeaponSlot {
+    pub const fn new(id: WeaponId) -> Self {
+        Self {
+            id,
+            tier: Tier::Common,
+            prop: None,
+        }
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        self.id == other.id && self.tier == other.tier && self.prop == other.prop
+    }
+}
+
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Player {
     pub pos: Vec2,
     pub hp: i32,
-    /// Blocks that eat a hit before a heart does. A warden's whole identity.
-    pub shield: i32,
+    pub max_hp: i32,
+    /// Armor absorbs before health does and comes back on its own.
+    pub armor: i32,
+    pub max_armor: i32,
+    /// Counts down after a hit; armor only regrows at zero.
+    pub armor_delay: f32,
+    /// Flat damage reduction, with the diminishing curve applied on the way in.
+    pub defense: i32,
     /// Frames of mercy after a hit.
     pub invuln: f32,
     pub dash_t: f32,
     pub dash_cd: f32,
     pub dash_dir: Vec2,
-    pub weapon: WeaponId,
-    pub tier: Tier,
-    /// The properties the carried weapon rolled with.
-    pub props: [Option<Prop>; 2],
-    /// The two buff slots, the build the HUD shows.
-    pub buffs: [Option<BuffId>; 2],
-    pub character: CharacterId,
-    pub skill_cd: f32,
-    /// Seconds of doubled fire rate left, Overdrive.
-    pub overdrive_t: f32,
+    /// The two guns, and which one is in hand.
+    pub weapons: [WeaponSlot; 2],
+    pub active: usize,
+    /// Energy is ammunition. It never comes back on its own: every point comes
+    /// from a chest, an orb or a boss, which is what makes each room a
+    /// spending decision.
     pub energy: f32,
     pub fire_cd: f32,
+    pub crit: f32,
+    pub melee: f32,
+    pub melee_cd: f32,
+    pub character: CharacterId,
+    /// Two skills, two cooldowns, both bought with the character.
+    pub skill_cd: f32,
+    pub skill2_cd: f32,
+    /// Seconds of doubled fire rate left, from Overdrive.
+    pub overdrive_t: f32,
+    /// The seven buff slots, the build the HUD reads.
+    pub buffs: [Option<BuffId>; BUFF_SLOTS],
 }
 
 impl Player {
     pub fn new(pos: Vec2, character: CharacterId) -> Self {
+        let def = super::heroes::def(character);
         Self {
             pos,
-            hp: MAX_HP,
-            shield: 0,
+            hp: def.hp,
+            max_hp: def.hp,
+            armor: def.armor,
+            max_armor: def.armor,
+            armor_delay: 0.0,
+            defense: 0,
             invuln: 0.0,
             dash_t: 0.0,
             dash_cd: 0.0,
             dash_dir: Vec2::ZERO,
-            weapon: WeaponId::Sparks,
-            tier: Tier::Common,
-            props: [None, None],
-            buffs: [None, None],
+            weapons: [
+                WeaponSlot::new(def.weapon),
+                WeaponSlot::new(WeaponId::Sparks),
+            ],
+            active: 0,
+            energy: def.energy as f32,
+            fire_cd: 0.0,
+            crit: def.crit as f32 / 100.0,
+            melee: def.melee as f32,
+            melee_cd: 0.0,
             character,
             skill_cd: 0.0,
+            skill2_cd: 0.0,
             overdrive_t: 0.0,
-            energy: weapons::def(WeaponId::Sparks).energy_max,
-            fire_cd: 0.0,
+            buffs: [None; BUFF_SLOTS],
         }
+    }
+
+    pub fn weapon(&self) -> WeaponSlot {
+        self.weapons[self.active]
+    }
+
+    pub fn other(&self) -> usize {
+        1 - self.active
+    }
+
+    /// The energy ceiling: the character's own pool, plus every blessing that
+    /// deepens it. There is no regen on top of this unless the Ember buff says
+    /// so.
+    pub fn energy_max(&self) -> f32 {
+        let mana = self
+            .buffs
+            .iter()
+            .flatten()
+            .filter(|buff| **buff == BuffId::ManaMight)
+            .count() as f32;
+        super::heroes::def(self.character).energy as f32 + mana * 60.0
+    }
+
+    pub fn has(&self, buff: BuffId) -> bool {
+        self.buffs.contains(&Some(buff))
+    }
+
+    pub fn buff_count(&self) -> usize {
+        self.buffs.iter().flatten().count()
     }
 }
 
-/// A projectile, friendly or not. `aoe` explodes on expiry or first hit;
-/// `hits` counts the bodies it has already gone through, against `pierce`.
+/// A projectile, friendly or not.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Bullet {
     pub pos: Vec2,
@@ -191,11 +289,16 @@ pub struct Bullet {
     pub r: f32,
     pub aoe: f32,
     pub friendly: bool,
-    /// Damage per second the hit body burns for, and how long it is slowed.
+    /// Damage per second the hit body burns for.
     pub burn: f32,
+    /// How long the hit body is slowed, and by how much.
     pub slow: f32,
+    /// Applied on a critical hit, and on every hit for an elemental gun.
+    pub status: Option<super::status::Status>,
     /// How hard the shot shoves whatever it lands on.
     pub knock: f32,
+    /// Homing rounds steer toward the nearest body.
+    pub homing: f32,
 }
 
 impl Bullet {
@@ -214,7 +317,9 @@ impl Bullet {
             friendly,
             burn: 0.0,
             slow: 0.0,
+            status: None,
             knock: 0.0,
+            homing: 0.0,
         }
     }
 
@@ -234,32 +339,60 @@ impl Bullet {
         self
     }
 
+    pub fn status(mut self, status: super::status::Status) -> Self {
+        self.status = Some(status);
+        self
+    }
+
+    pub fn status_opt(mut self, status: Option<super::status::Status>) -> Self {
+        self.status = status;
+        self
+    }
+
     pub fn knock(mut self, knock: f32) -> Self {
         self.knock = knock;
+        self
+    }
+
+    pub fn homing(mut self, homing: f32) -> Self {
+        self.homing = homing;
         self
     }
 }
 
 /// What a pickup on the floor pays out.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum EssencePickup {
-    Essence {
+pub enum Pickup {
+    /// Coins, the in-run currency.
+    Coin {
         amount: i32,
     },
-    Weapon {
-        id: WeaponId,
-        tier: Tier,
-        props: [Option<Prop>; 2],
+    /// Energy, the ammunition. The only source of it.
+    Energy {
+        amount: i32,
     },
+    Weapon(WeaponSlot),
     Heart,
+    /// A health or armor potion, drunk on contact.
+    Potion {
+        healing: i32,
+        energy: i32,
+    },
 }
 
-/// A pickup lying in the arena.
+/// Something lying in the arena waiting to be walked over.
 #[derive(Component, Clone, Copy, Debug)]
-pub struct Essence {
+pub struct Drop {
     pub pos: Vec2,
     pub bob: f32,
-    pub pickup: EssencePickup,
+    pub pickup: Pickup,
+}
+
+/// A closed chest: walk into it to open it and get what is inside.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Chest {
+    pub pos: Vec2,
+    pub opened: bool,
 }
 
 /// Live input, fed by the shell from the keyboard, the sticks and the mouse.
@@ -273,13 +406,15 @@ pub struct InputState {
     pub dash: bool,
     /// A skill press edge; the skill system clears it.
     pub skill: bool,
+    /// The second skill.
+    pub skill2: bool,
+    /// Swap guns this frame.
+    pub swap: bool,
     /// No pointer and no stick: pick the target instead of the direction.
     pub auto_aim: bool,
 }
 
-/// Scene changes run through a gold-disc iris wipe: the disc closes, the scene
-/// swaps unseen, the disc opens on the incoming scene. While it runs the
-/// schedule is gated and input is dropped.
+/// Scene changes run through a gold-disc iris wipe.
 #[derive(Resource, Clone, Debug, Default)]
 pub struct Transition {
     pub phase: TransitionPhase,
@@ -389,6 +524,8 @@ pub struct Intents {
     pub warriors: bool,
     pub armory: bool,
     pub back: bool,
+    /// Pick a buff out of the offer.
+    pub take_buff: Option<u8>,
     /// Pick a warrior by table index.
     pub select_character: Option<u8>,
     /// Pay essence for a warrior by table index.
@@ -465,16 +602,18 @@ pub fn start_run(world: &mut World) {
         run.kills = 0;
         run.boss_down = false;
         run.essence = 0;
+        run.coins = 0;
         run.record = false;
         run.revives_left = MAX_REVIVES;
         run.revive_pending = false;
         run.character = character;
         run.used = [0; 5];
+        run.buffs_taken = 0;
     }
     build_room(world, 1);
     let mut player = Player::new(spawn_point(), character);
-    player.invuln = 1.8;
-    world.spawn(player);
+    player.invuln = 1.2;
+    world.spawn((player, Statuses::default()));
     world.resource_mut::<Platform>().gameplay_start();
     world.resource_mut::<Pops>().list.clear();
     queue_sfx(world, SfxCue::Ui);
@@ -503,20 +642,19 @@ pub fn next_room(world: &mut World, reward: Reward) {
     let mut rng =
         super::rng::Rng::new(floor as u64 * 7717 + world.resource::<RunState>().loop_ as u64);
     rooms::grant_reward(world, reward, &mut rng);
-    let character = world.resource::<RunState>().character;
     let mut q = world.query::<&mut Player>();
     if let Some(mut player) = q.iter_mut(world).next() {
-        let spec = weapons::def(player.weapon);
         player.pos = spawn_point();
-        player.energy = spec.energy_max;
         player.dash_t = 0.0;
         player.dash_cd = 0.0;
-        player.invuln = 1.2;
+        player.invuln = 1.0;
         player.skill_cd = 0.0;
-        player.shield = heroes_room_shield(character);
+        player.skill2_cd = 0.0;
+        player.armor = player.max_armor;
+        player.armor_delay = 0.0;
         // A boss room pays a heart back, so a long run stays sustainable.
         if cleared_boss_floor {
-            player.hp = (player.hp + 1).min(MAX_HP);
+            player.hp = (player.hp + 1).min(player.max_hp);
         }
     }
     queue_sfx(world, SfxCue::Floor);
@@ -524,10 +662,6 @@ pub fn next_room(world: &mut World, reward: Reward) {
 
 fn spawn_point() -> Vec2 {
     Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.62)
-}
-
-fn heroes_room_shield(character: CharacterId) -> i32 {
-    super::heroes::room_shield(character)
 }
 
 /// Build the room for the floor the run is on: cover, roster and doors.
@@ -602,18 +736,17 @@ fn apply_revive(world: &mut World) {
         run.revives_left -= 1;
         run.revive_pending = false;
     }
-    let character = world.resource::<RunState>().character;
     let mut q = world.query::<&mut Player>();
     if let Some(mut player) = q.iter_mut(world).next() {
-        player.hp = MAX_HP;
+        player.hp = player.max_hp;
+        player.armor = player.max_armor;
         player.invuln = 1.6;
         player.dash_t = 0.0;
         player.dash_cd = 0.0;
-        player.shield = heroes_room_shield(character);
         player.pos = spawn_point();
     }
     // The room that killed the player empties out: bullets go, enemies stay so
-    // the revive is a fight and not a free room.
+    // the revive is a fight and not a free floor.
     for entity in world
         .query_filtered::<Entity, With<Bullet>>()
         .iter(world)
@@ -637,7 +770,7 @@ pub fn to_menu(world: &mut World) {
     clear_entities(world);
     let character = world.resource::<RunState>().character;
     build_room(world, 1);
-    world.spawn(Player::new(spawn_point(), character));
+    world.spawn((Player::new(spawn_point(), character), Statuses::default()));
     let mut run = world.resource_mut::<RunState>();
     run.phase = Phase::Menu;
     run.panel = Panel::Main;
@@ -677,6 +810,17 @@ pub fn apply_intents(world: &mut World) {
         log::info!("essence-warriors: muted {muted}");
     }
     let transitioning = world.resource::<Transition>().running();
+    if phase == Phase::Choosing
+        && let Some(index) = intents.take_buff
+        && let Some(buff) = world.resource::<RunState>().offer[index as usize]
+    {
+        super::buffs::apply(world, buff);
+        let mut run = world.resource_mut::<RunState>();
+        run.phase = Phase::Playing;
+        run.offer = [None; BUFF_CHOICES];
+        run.buffs_taken += 1;
+        queue_sfx(world, SfxCue::Buff);
+    }
     if phase == Phase::Menu {
         super::progression::apply(world, &intents);
     }
@@ -718,13 +862,19 @@ pub fn spawn_world(world: &mut World) {
     clear_entities(world);
     let character = world.resource::<RunState>().character;
     build_room(world, 1);
-    world.spawn(Player::new(spawn_point(), character));
+    world.spawn((Player::new(spawn_point(), character), Statuses::default()));
 }
 
 /// Empty the room: enemies, bullets, juice, input. The player survives.
 pub fn clear_arena(world: &mut World) {
     for entity in world
-        .query_filtered::<Entity, Or<(With<enemies::Enemy>, With<Bullet>, With<Essence>)>>()
+        .query_filtered::<Entity, Or<(
+            With<enemies::Enemy>,
+            With<Bullet>,
+            With<Drop>,
+            With<Chest>,
+            With<Statuses>,
+        )>>()
         .iter(world)
         .collect::<Vec<_>>()
     {
@@ -735,6 +885,13 @@ pub fn clear_arena(world: &mut World) {
 
 /// Empty everything the run owns, the player included.
 pub fn clear_entities(world: &mut World) {
+    for entity in world
+        .query_filtered::<Entity, With<enemies::Enemy>>()
+        .iter(world)
+        .collect::<Vec<_>>()
+    {
+        world.entity_mut(entity).despawn();
+    }
     clear_arena(world);
     for entity in world
         .query_filtered::<Entity, With<Player>>()
@@ -755,6 +912,8 @@ fn clear_juice(world: &mut World) {
     input.firing = false;
     input.dash = false;
     input.skill = false;
+    input.skill2 = false;
+    input.swap = false;
 }
 
 pub fn queue_sfx(world: &mut World, cue: SfxCue) {

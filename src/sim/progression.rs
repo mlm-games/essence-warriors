@@ -1,34 +1,30 @@
-//! Progression: what essence buys and what a run banks when it ends. The save
-//! is the only state that outlives a run, so this is the one place that reads
-//! and writes it.
+//! Progression: what coins and essence buy, and what a run banks when it
+//! ends. The save is the only state that outlives a run, so this is the one
+//! place that reads and writes it.
 
 use bevy_ecs::prelude::*;
 
 use super::heroes::{self, CharacterId};
 use super::save::{SaveData, SaveGame};
 use super::state::{Intents, RunState, SfxCue, queue_sfx};
-use super::weapons::{self, FORGE_USES, WeaponId};
+use super::weapons::{self, Tier, WeaponId};
 
 /// Essence prices for the armory, by weapon table index.
-pub const WEAPON_PRICES: [i64; 5] = [0, 200, 450, 700, 1000];
+pub const WEAPON_PRICES: [i64; 5] = [0, 2_000, 3_500, 5_000, 8_000];
 
 pub fn weapon_price(id: WeaponId) -> i64 {
     WEAPON_PRICES[id as usize]
 }
 
-/// The starter is always carried; everything else is bought.
+/// The starter is always carried; everything else is bought or forged.
 pub fn owns_weapon(data: &SaveData, id: WeaponId) -> bool {
     id == WeaponId::Sparks || data.weapons.contains(&id)
-}
-
-pub fn owns_character(data: &SaveData, id: CharacterId) -> bool {
-    heroes::def(id).price == 0 || data.characters.contains(&id)
 }
 
 /// The warrior a run starts with: the saved pick when it is still owned, the
 /// starter when it is not.
 pub fn playable(data: &SaveData, wanted: CharacterId) -> CharacterId {
-    if owns_character(data, wanted) {
+    if heroes::owns(data, wanted) {
         wanted
     } else {
         CharacterId::Volt
@@ -55,7 +51,7 @@ pub fn bank(
         save.loops = save.loops.max(loop_);
     }
     save.best_run_essence = save.best_run_essence.max(gained as i32);
-    if !owns_character(save, character) {
+    if !heroes::owns(save, character) {
         save.characters.push(character);
     }
     for id in weapons::ALL {
@@ -66,15 +62,24 @@ pub fn bank(
         let key = id.name().to_lowercase();
         let total = save.uses.get(&key).copied().unwrap_or(0) + shots;
         save.uses.insert(key, total);
-        if total >= FORGE_USES && !owns_weapon(save, id) {
-            save.weapons.push(id);
-        }
+    }
+}
+
+/// The forge. A weapon has to be *picked up* a number of times set by its
+/// rarity, not fired a flat number of times: two for a common, six for a very
+/// rare. The counter is on picks, so it only moves when a new gun arrives.
+pub fn record_pick(save: &mut SaveData, id: WeaponId, tier: Tier) {
+    let key = id.name().to_lowercase();
+    let picks = save.picks.get(&key).copied().unwrap_or(0) + 1;
+    save.picks.insert(key, picks);
+    if picks >= tier.forge_picks() && !owns_weapon(save, id) {
+        save.weapons.push(id);
     }
 }
 
 /// How far a weapon is through the forge, by table index.
 pub fn forge_progress(data: &SaveData, id: WeaponId) -> u32 {
-    data.uses
+    data.picks
         .get(&id.name().to_lowercase())
         .copied()
         .unwrap_or(0)
@@ -90,14 +95,14 @@ pub fn apply(world: &mut World, intents: &Intents) {
         let mut save = world.resource_mut::<SaveGame>();
         if let Some(index) = intents.select_character
             && let Some(id) = heroes::from_index(index)
-            && owns_character(&save.data, id)
+            && heroes::owns(&save.data, id)
         {
             save.data.selected = Some(id);
             selected = true;
         }
         if let Some(index) = intents.buy_character
             && let Some(id) = heroes::from_index(index)
-            && !owns_character(&save.data, id)
+            && !heroes::owns(&save.data, id)
         {
             let price = heroes::def(id).price;
             if save.data.essence >= price {

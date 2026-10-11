@@ -9,9 +9,10 @@ use repose_core::prelude::{AlignItems, JustifyContent, Modifier, View};
 use repose_core::{Vec2 as CoreVec2, locals};
 use repose_ui::{Box as RBox, Spacer, ViewExt as _, ZStack};
 
-use super::{SharedUi, palette};
+use super::{SharedUi, TapHandle, palette};
 use palette::{
-    GOLD, INK, TOUCH_BG, TOUCH_CENTER, TOUCH_KNOB, TOUCH_KNOB_DARK, TOUCH_RING, TOUCH_SHADOW, mix,
+    CORAL, CYAN, GOLD, INK, TOUCH_BG, TOUCH_CENTER, TOUCH_KNOB, TOUCH_KNOB_DARK, TOUCH_RING,
+    TOUCH_SHADOW, mix,
 };
 
 /// How far the knob travels from the origin, in design units.
@@ -73,17 +74,41 @@ pub fn compose(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
         ui.aim.borrow_mut().release();
         ui.dash_btn.borrow_mut().down = false;
         ui.skill_btn.borrow_mut().pressed = false;
+        ui.skill2_btn.borrow_mut().pressed = false;
+        ui.swap_btn.borrow_mut().pressed = false;
         return Spacer();
     }
     let move_zone = stick_zone(ui.move_stick.clone(), s, vp, MOVE_ZONE, false);
     let aim_zone = stick_zone(ui.aim.clone(), s, vp, AIM_ZONE, true);
     let dash = dash_button(ui, s, vp);
-    let skill = skill_button(ui, s, vp);
+    let skill = tap_button(
+        ui.skill_btn.clone(),
+        1,
+        ui.skill_cd,
+        ui.skill_max,
+        GOLD,
+        "E",
+        s,
+        vp,
+    );
+    let skill2 = tap_button(
+        ui.skill2_btn.clone(),
+        0,
+        ui.skill2_cd,
+        ui.skill2_max,
+        CYAN,
+        "Q",
+        s,
+        vp,
+    );
+    let swap = tap_button(ui.swap_btn.clone(), 2, 0.0, 1.0, CORAL, "\u{21C4}", s, vp);
     ZStack(Modifier::new().fill_max_size()).child(vec![
         RBox(move_zone).child(Spacer()),
         RBox(aim_zone).child(Spacer()),
         dash,
         skill,
+        skill2,
+        swap,
         ring(ui.move_stick.clone(), s, vp),
         ring(ui.aim.clone(), s, vp),
     ])
@@ -211,22 +236,33 @@ fn dash_button(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
     .child(palette::icon("bolt", 30.0, s))
 }
 
-/// The skill button: a tap, not a hold, dimmed while it is on cooldown, with
-/// the remaining time swept off the face like a clock.
-fn skill_button(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
-    let side = 52.0;
-    let x = vp[0] - 2.0 * side - 34.0;
-    let y = vp[1] - side - 22.0;
+/// A tapped action button: the two skills and the weapon swap. Dimmed while
+/// it is on cooldown, with the remaining time swept off the face like a clock.
+fn tap_button(
+    handle: TapHandle,
+    slot: usize,
+    cd: f32,
+    max: f32,
+    face: repose_core::prelude::Color,
+    glyph: &str,
+    s: f32,
+    vp: [f32; 2],
+) -> View {
+    let side = 46.0;
+    // Skills sit in a column above the dash; the swap sits to their left.
+    let (x, y) = match slot {
+        0 => (vp[0] - 2.0 * side - 34.0, vp[1] - 2.0 * side - 34.0),
+        1 => (vp[0] - 2.0 * side - 34.0, vp[1] - side - 22.0),
+        _ => (vp[0] - 3.0 * side - 44.0, vp[1] - side - 22.0),
+    };
     let mid = [x + side * 0.5, y + side * 0.5];
     let radius = side * 0.5;
-    let ready = ui.skill_cd <= 0.0;
-    let frac = if ui.skill_max > 0.0 {
-        (ui.skill_cd / ui.skill_max).clamp(0.0, 1.0)
+    let ready = cd <= 0.0;
+    let frac = if max > 0.0 {
+        (cd / max).clamp(0.0, 1.0)
     } else {
         0.0
     };
-    let handle = ui.skill_btn.clone();
-    let glyph = ui.skill_name.chars().next().unwrap_or('S').to_string();
     ZStack(Modifier::new().fill_max_size()).child(vec![
         palette::disc(vp, s, mid, radius + 4.0, INK),
         palette::disc(
@@ -234,14 +270,14 @@ fn skill_button(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
             s,
             mid,
             radius,
-            if ready { GOLD } else { mix(GOLD, INK, 0.5) },
+            if ready { face } else { mix(face, INK, 0.5) },
         ),
         palette::disc(
             vp,
             s,
             [mid[0], mid[1] - (1.0 - frac) * radius],
             radius,
-            mix(GOLD, INK, 0.6),
+            mix(face, INK, 0.6),
         ),
         RBox(
             palette::rect(vp, s, [0.0; 4], [x, y, x + side, y + side])
@@ -249,7 +285,7 @@ fn skill_button(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
                 .justify_content(JustifyContent::CENTER)
                 .hit_passthrough(),
         )
-        .child(palette::label(Modifier::new(), &glyph, 24.0, INK, s)),
+        .child(palette::label(Modifier::new(), glyph, 20.0, INK, s)),
         RBox(
             palette::rect(vp, s, [0.0; 4], [x, y, x + side, y + side])
                 .on_pointer_down({
