@@ -10,7 +10,7 @@ use super::buffs::BuffId;
 use super::enemies;
 use super::heroes::CharacterId;
 use super::platform::Platform;
-use super::rooms::{self, Reward, RoomKind};
+use super::rooms::{self, RoomKind};
 use super::save::SaveGame;
 use super::status::Statuses;
 use super::weapons::{Prop, Tier, WeaponId};
@@ -435,8 +435,8 @@ pub enum TransitionPhase {
 pub enum PendingAction {
     Start,
     Menu,
-    /// A door was taken: pay it out and build the room on the other side.
-    NextRoom(Reward),
+    /// A door was taken: build the room on the other side.
+    NextRoom,
     /// The run is over, floor 15 included: bank and leave for the menu.
     RunOver,
 }
@@ -506,7 +506,7 @@ pub fn transition_system(world: &mut World) {
     match action {
         Some(PendingAction::Start) => start_run(world),
         Some(PendingAction::Menu) => to_menu(world),
-        Some(PendingAction::NextRoom(reward)) => next_room(world, reward),
+        Some(PendingAction::NextRoom) => next_room(world),
         Some(PendingAction::RunOver) => to_menu(world),
         None => {}
     }
@@ -619,8 +619,8 @@ pub fn start_run(world: &mut World) {
     queue_sfx(world, SfxCue::Ui);
 }
 
-/// A door was taken: pay it out, then build the room on the other side.
-pub fn next_room(world: &mut World, reward: Reward) {
+/// A door was taken: build the room on the other side.
+pub fn next_room(world: &mut World) {
     let cleared_boss_floor = arena::boss_of(world.resource::<RunState>().floor).is_some();
     let floor = {
         let mut run = world.resource_mut::<RunState>();
@@ -639,9 +639,6 @@ pub fn next_room(world: &mut World, reward: Reward) {
     };
     clear_arena(world);
     build_room(world, floor);
-    let mut rng =
-        super::rng::Rng::new(floor as u64 * 7717 + world.resource::<RunState>().loop_ as u64);
-    rooms::grant_reward(world, reward, &mut rng);
     let mut q = world.query::<&mut Player>();
     if let Some(mut player) = q.iter_mut(world).next() {
         player.pos = spawn_point();

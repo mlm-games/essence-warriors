@@ -18,7 +18,7 @@ use repose_ui::{Box as RBox, Spacer, ViewExt as _, ZStack};
 
 use crate::sim::arena::Arena;
 use crate::sim::enemies::{Enemy, EnemyKind, def, is_boss};
-use crate::sim::rooms::{Reward, Room};
+use crate::sim::rooms::Room;
 use crate::sim::state::{Bullet, Chest, Drop, PLAYER_R, Pickup, Player, Pops, RunState};
 use crate::sim::status::Statuses;
 use crate::sim::weapons::{Prop, Tier};
@@ -374,16 +374,14 @@ impl Rigs {
             return;
         };
         for door in &room.doors {
+            // A shut door is dark; an open one is lit and rings, because the
+            // room is cleared and the way out is the only thing left to do.
             let colour = if room.open {
-                reward_colour(door.reward)
+                palette::GREEN
             } else {
                 palette::mix(palette::INK, palette::SKY_DEEP, 0.6)
             };
-            let pulse = if room.open && matches!(door.reward, Reward::Parts | Reward::Weapon) {
-                2.0
-            } else {
-                0.0
-            };
+            let pulse = if room.open { 2.0 } else { 0.0 };
             let width = 92.0;
             let height = 34.0;
             let at = door.pos;
@@ -433,7 +431,7 @@ impl Rigs {
                     )
                     .child(label(
                         Modifier::new(),
-                        door.reward.glyph(),
+                        "\u{2192}",
                         22.0,
                         palette::INK,
                         s,
@@ -605,16 +603,6 @@ fn tier_colour(tier: Tier) -> Color {
         Tier::Rare => palette::CYAN,
         Tier::VeryRare => palette::PINK,
         Tier::Epic => palette::GOLD,
-    }
-}
-
-fn reward_colour(reward: Reward) -> Color {
-    match reward {
-        Reward::Cache => palette::GOLD,
-        Reward::Weapon => palette::CYAN,
-        Reward::Buff => palette::GREEN,
-        Reward::Energy => palette::CYAN,
-        Reward::Parts => palette::PINK,
     }
 }
 

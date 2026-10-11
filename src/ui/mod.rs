@@ -16,7 +16,7 @@ use repose_ui::{Box as RBox, Spacer, ZStack};
 
 use crate::sim::heroes;
 use crate::sim::progression;
-use crate::sim::rooms::{self, Reward};
+use crate::sim::rooms;
 use crate::sim::save::SaveGame;
 use crate::sim::state::{BreakThen, Panel, Phase, Player, Pops, RunState};
 use crate::sim::weapons;
@@ -108,11 +108,10 @@ pub struct ArmCard {
     pub needed: u32,
 }
 
-/// A door on the arena wall, and what it pays.
+/// A door on the arena wall: where it is and whether it is open.
 #[derive(Clone, Copy)]
 pub struct DoorBadge {
     pub pos: [f32; 2],
-    pub reward: Reward,
     pub open: bool,
     pub hot: bool,
 }
@@ -370,7 +369,6 @@ pub fn sync_shared_ui(world: &mut World, ui: &mut SharedUi) {
                 .iter()
                 .map(|door| DoorBadge {
                     pos: door.pos.to_array(),
-                    reward: door.reward,
                     open: room.open,
                     hot: hot.map(|taken| taken.side == door.side).unwrap_or(false),
                 })

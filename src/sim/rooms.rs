@@ -11,8 +11,8 @@ use super::buffs;
 use super::enemies::{self, EnemyKind};
 use super::rng::Rng;
 use super::state::{
-    Bullet, Chest, Drop, MAX_FLOOR, PendingAction, Phase, Pickup, Player, RunState, SfxCue, WORLD,
-    begin, queue_sfx,
+    Bullet, Chest, Drop, PendingAction, Phase, Pickup, Player, RunState, SfxCue, WORLD, begin,
+    queue_sfx,
 };
 use super::weapons::{self, WeaponId};
 
@@ -41,52 +41,11 @@ impl Side {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reward {
-    /// Coins, spent inside the run.
-    Cache,
-    /// A rolled weapon, tier and attachment included.
-    Weapon,
-    /// A buff, drawn from the full table.
-    Buff,
-    /// Energy, the only kind that really matters.
-    Energy,
-    /// Boss parts: a big payout of both.
-    Parts,
-}
-
-impl Reward {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Cache => "COINS",
-            Self::Weapon => "WEAPON",
-            Self::Buff => "BUFF",
-            Self::Energy => "ENERGY",
-            Self::Parts => "PARTS",
-        }
-    }
-
-    /// The door carries its reward as a letter on the arch, so the choice reads
-    /// without a panel.
-    pub fn glyph(self) -> &'static str {
-        match self {
-            Self::Cache => "$",
-            Self::Weapon => "W",
-            Self::Buff => "B",
-            Self::Energy => "E",
-            Self::Parts => "P",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomKind {
     Fight,
-    /// Every enemy in the room is a champion.
+    /// Every enemy in the room wears the champion shell. Optional: it sits off
+    /// the shortest path so a run can walk past it.
     Champion,
-    /// No enemies: three buffs, take one.
-    Buff,
-    Forge,
-    Rest,
     Boss,
 }
 
@@ -95,18 +54,16 @@ impl RoomKind {
         match self {
             Self::Fight => "ROOM",
             Self::Champion => "CHAMPION ROOM",
-            Self::Buff => "BLESSING",
-            Self::Forge => "FORGE",
-            Self::Rest => "REST",
             Self::Boss => "BOSS",
         }
     }
 }
 
+/// A door is a side and a place, nothing more. The chest pays; the door does
+/// not.
 #[derive(Clone, Copy, Debug)]
 pub struct Door {
     pub side: Side,
-    pub reward: Reward,
     pub pos: Vec2,
 }
 
@@ -139,47 +96,27 @@ pub const BANNER_TIME: f32 = 1.6;
 pub fn build(floor: u32, loop_: u32) -> (arena::Arena, Room) {
     let mut rng =
         Rng::new(0xD00D ^ (floor as u64).wrapping_mul(0x9E37_79B9) ^ ((loop_ as u64) << 32));
+    let _ = &mut rng;
     let boss = arena::boss_of(floor);
+    // The champion room is a layout decision, not a level decision: a level has
+    // one and it hangs off the shortest path. Here the roll is seeded per floor
+    // so a given floor is always the same kind of room.
+    let champion_room = arena::is_champion_room(floor);
     let kind = if boss.is_some() {
         RoomKind::Boss
+    } else if champion_room {
+        RoomKind::Champion
     } else {
-        match floor {
-            1 | 2 => RoomKind::Fight,
-            3 | 4 => {
-                if rng.randf() < 0.35 {
-                    RoomKind::Champion
-                } else {
-                    RoomKind::Fight
-                }
-            }
-            5..=MAX_FLOOR => {
-                let roll = rng.randf();
-                if roll < 0.25 {
-                    RoomKind::Buff
-                } else if roll < 0.45 {
-                    RoomKind::Forge
-                } else {
-                    RoomKind::Fight
-                }
-            }
-            _ => RoomKind::Fight,
-        }
+        RoomKind::Fight
     };
     let cover = arena::cover(floor, loop_);
-    let mut doors: Vec<Door> = SIDES
+    let doors: Vec<Door> = SIDES
         .iter()
         .map(|side| Door {
             side: *side,
-            reward: reward_for(kind, &mut rng),
             pos: side.at(),
         })
         .collect();
-    if kind == RoomKind::Rest {
-        for door in doors.iter_mut() {
-            door.reward = Reward::Cache;
-        }
-    }
-    let open = kind == RoomKind::Rest;
     (
         arena::Arena {
             queue: roster(floor, kind),
@@ -189,58 +126,14 @@ pub fn build(floor: u32, loop_: u32) -> (arena::Arena, Room) {
             kind,
             depth: floor,
             doors,
-            open,
+            open: false,
             banner_t: BANNER_TIME,
         },
     )
 }
 
-fn reward_for(kind: RoomKind, rng: &mut Rng) -> Reward {
-    let roll = rng.randf();
-    match kind {
-        RoomKind::Boss => {
-            if roll < 0.5 {
-                Reward::Weapon
-            } else {
-                Reward::Parts
-            }
-        }
-        RoomKind::Champion => {
-            if roll < 0.45 {
-                Reward::Weapon
-            } else if roll < 0.75 {
-                Reward::Parts
-            } else {
-                Reward::Buff
-            }
-        }
-        RoomKind::Forge => {
-            if roll < 0.6 {
-                Reward::Weapon
-            } else {
-                Reward::Energy
-            }
-        }
-        RoomKind::Buff | RoomKind::Rest => Reward::Energy,
-        RoomKind::Fight => {
-            if roll < 0.28 {
-                Reward::Cache
-            } else if roll < 0.48 {
-                Reward::Buff
-            } else if roll < 0.62 {
-                Reward::Energy
-            } else {
-                Reward::Cache
-            }
-        }
-    }
-}
-
-/// What the room holds. Buff rooms are empty by design: they are the choice.
+/// What the room holds.
 fn roster(floor: u32, kind: RoomKind) -> Vec<EnemyKind> {
-    if matches!(kind, RoomKind::Buff | RoomKind::Rest) {
-        return Vec::new();
-    }
     if let Some(boss) = arena::boss_of(floor) {
         let adds = if floor >= 10 { 3 } else { 2 };
         let mut queue = std::iter::repeat_n(EnemyKind::Grunt, adds).collect::<Vec<_>>();
@@ -298,16 +191,16 @@ pub fn doors(world: &mut World) {
     };
     if just_opened {
         queue_sfx(world, SfxCue::Door);
-        // Clearing a room is where the run breathes: a chest drops, and a
-        // buff room drops three cards instead.
-        if kind == RoomKind::Buff {
-            let seed = depth as u64 * 7717 + world.resource::<RunState>().kills as u64;
-            let offer = buffs::offer(world, seed);
-            let mut run = world.resource_mut::<RunState>();
-            run.offer = offer;
-            run.phase = Phase::Choosing;
-        } else if kind != RoomKind::Rest {
+        // Clearing a room is where the run breathes: one chest, in the middle
+        // of the floor. That is the whole reward for the fight.
+        if kind != RoomKind::Boss {
             spawn_chest(world, Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.5));
+        }
+        // The blessing is offered at fixed levels, not at rooms this file
+        // rolls: 1-1, 1-3, 1-5, 2-3, 2-5, 3-5. Each level is cleared once per
+        // loop, so no extra gate is needed to stop a player farming one room.
+        if offers_blessing(depth) {
+            open_blessing(world);
         }
     }
     if !empty {
@@ -320,10 +213,9 @@ pub fn doors(world: &mut World) {
         let room = world.resource::<Room>();
         room.doors
             .iter()
-            .find(|door| pos.distance(door.pos) <= DOOR_REACH)
-            .map(|door| door.reward)
+            .any(|door| pos.distance(door.pos) <= DOOR_REACH)
     };
-    if let Some(reward) = taken {
+    if taken {
         {
             let mut input = world.resource_mut::<super::state::InputState>();
             input.firing = false;
@@ -331,8 +223,14 @@ pub fn doors(world: &mut World) {
             input.skill = false;
             input.skill2 = false;
         }
-        begin(world, PendingAction::NextRoom(reward));
+        begin(world, PendingAction::NextRoom);
     }
+}
+
+/// The levels that offer a blessing: 1-1, 1-3, 1-5, 2-3, 2-5, 3-5. Not a
+/// property of the room, a property of the level.
+pub fn offers_blessing(floor: u32) -> bool {
+    matches!(floor, 1 | 3 | 5 | 8 | 10 | 15)
 }
 
 /// Put a chest in the room. Where it lands decides what is inside: the middle
@@ -381,41 +279,16 @@ fn spawn(world: &mut World, at: Vec2, pickup: Pickup) {
     });
 }
 
-/// Pay the door out.
-pub fn grant_reward(world: &mut World, reward: Reward, rng: &mut Rng) {
-    match reward {
-        Reward::Cache => {
-            let gained = 6;
-            world.resource_mut::<RunState>().coins += gained;
-            queue_sfx(world, SfxCue::Pickup);
-        }
-        Reward::Parts => {
-            world.resource_mut::<RunState>().coins += 18;
-            world.resource_mut::<RunState>().essence += 6;
-            queue_sfx(world, SfxCue::Chest);
-        }
-        Reward::Energy => {
-            let mut q = world.query::<&mut Player>();
-            if let Some(mut player) = q.iter_mut(world).next() {
-                player.energy = (player.energy + 40.0).min(player.energy_max());
-            }
-            queue_sfx(world, SfxCue::Pickup);
-        }
-        Reward::Buff => {
-            let pick =
-                buffs::ALL[(rng.randf() * buffs::ALL.len() as f32) as usize % buffs::ALL.len()];
-            buffs::apply(world, pick);
-        }
-        Reward::Weapon => {
-            let held = world
-                .query::<&Player>()
-                .iter(world)
-                .next()
-                .map(|p| p.weapon().id)
-                .unwrap_or(weapons::WeaponId::Sparks);
-            weapons::grant(world, weapons::roll(rng, held));
-        }
-    }
+/// Open the three-card offer: the run pauses behind a choice, the choice is
+/// banked in a slot, and play resumes.
+pub fn open_blessing(world: &mut World) {
+    let seed = world.resource::<RunState>().kills as u64
+        ^ ((world.resource::<RunState>().floor as u64) << 20)
+        ^ 0xB1EF5;
+    let offer = buffs::offer(world, seed);
+    let mut run = world.resource_mut::<RunState>();
+    run.offer = offer;
+    run.phase = Phase::Choosing;
 }
 
 /// The door a player is standing on, for the renderer to light up.

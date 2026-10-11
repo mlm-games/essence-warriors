@@ -9,7 +9,7 @@ use essence_warriors::sim::arena::Arena;
 use essence_warriors::sim::enemies::apply_status;
 use essence_warriors::sim::enemies::{Enemy, EnemyKind};
 use essence_warriors::sim::heroes::CharacterId;
-use essence_warriors::sim::rooms::{Reward, Room};
+use essence_warriors::sim::rooms::Room;
 use essence_warriors::sim::state::{
     InputState, Intents, PendingAction, Phase, Player, Pops, RunState, SfxQueue, Transition,
     apply_intents, begin, break_system, transition_system,
@@ -81,6 +81,17 @@ fn player(world: &mut World) -> Player {
 }
 
 #[test]
+fn only_the_six_named_levels_offer_a_blessing() {
+    use essence_warriors::sim::rooms::offers_blessing;
+    for floor in [1, 3, 5, 8, 10, 15] {
+        assert!(offers_blessing(floor), "{floor} should offer one");
+    }
+    for floor in [2, 4, 6, 7, 9, 11, 12, 13, 14] {
+        assert!(!offers_blessing(floor), "{floor} should not");
+    }
+}
+
+#[test]
 fn a_run_starts_with_the_starter_warriors_stat_line() {
     let mut world = world();
     start(&mut world);
@@ -121,12 +132,26 @@ fn the_doors_open_when_the_room_is_empty() {
 }
 
 #[test]
-fn walking_into_a_door_takes_its_reward_and_builds_the_next_room() {
+fn walking_into_a_door_moves_the_run_to_the_next_room() {
     let mut world = world();
     start(&mut world);
     let mut schedule = build_schedule();
     clear_room(&mut world);
     run(&mut world, &mut schedule, 0.2);
+
+    // 1-1 is a blessing level, so the three cards come up before the door is
+    // usable: that is the order the source game uses.
+    assert_eq!(
+        world.resource::<RunState>().phase,
+        Phase::Choosing,
+        "clearing 1-1 should offer a blessing"
+    );
+    {
+        let mut intents = world.resource_mut::<Intents>();
+        intents.take_buff = Some(0);
+    }
+    apply_intents(&mut world);
+    assert_eq!(world.resource::<RunState>().phase, Phase::Playing);
 
     let door = world.resource::<Room>().doors[0];
     {
@@ -134,7 +159,6 @@ fn walking_into_a_door_takes_its_reward_and_builds_the_next_room() {
         let mut player = q.iter_mut(&mut world).next().expect("player");
         player.pos = door.pos;
     }
-    let coins = world.resource::<RunState>().coins;
     run(&mut world, &mut schedule, 0.05);
     assert!(
         world.resource::<Transition>().running(),
@@ -148,12 +172,8 @@ fn walking_into_a_door_takes_its_reward_and_builds_the_next_room() {
     );
     let mut schedule = build_schedule();
     run(&mut world, &mut schedule, 1.0);
-    if door.reward == Reward::Cache {
-        assert!(
-            world.resource::<RunState>().coins > coins,
-            "the coin door paid"
-        );
-    }
+    assert_eq!(world.resource::<Room>().depth, 2);
+    let _ = door;
 }
 
 #[test]
@@ -346,26 +366,22 @@ fn buying_a_warrior_spends_essence_and_picks_it() {
 }
 
 #[test]
-fn a_blessing_room_offers_three_and_keeps_one() {
+fn a_blessing_level_offers_three_and_keeps_one() {
     let mut world = world();
     start(&mut world);
-    // Walk into a buff room: nothing left to kill, so the offer goes up.
+    // Level 1-1 is one of the six levels that offers a blessing. Clear it and
+    // the three cards go up.
+    assert!(
+        essence_warriors::sim::rooms::offers_blessing(1),
+        "1-1 offers a blessing in the source game"
+    );
     clear_room(&mut world);
-    let kind = essence_warriors::sim::rooms::RoomKind::Buff;
-    let doors = world.resource::<Room>().doors.clone();
-    world.insert_resource(Room {
-        kind,
-        depth: 3,
-        doors,
-        open: false,
-        banner_t: 0.0,
-    });
     let mut schedule = build_schedule();
     run(&mut world, &mut schedule, 0.1);
     assert_eq!(world.resource::<RunState>().phase, Phase::Choosing);
     let offered = world.resource::<RunState>().offer;
     let count = offered.iter().flatten().count();
-    assert!(count >= 2, "a blessing room offers a choice, got {count}");
+    assert!(count >= 2, "a blessing level offers a choice, got {count}");
     let pick = offered[0].expect("a card");
     {
         let mut intents = world.resource_mut::<Intents>();

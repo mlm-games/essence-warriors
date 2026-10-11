@@ -15,70 +15,92 @@ characters: our palette, our rigs, our names.
 
 ## The run
 
-- 3 stages × 5 floors (15). Floors 5 and 10 are stage bosses, floor 15 is the
-  final boss and a win. A win starts **Loop mode**: the same 15 floors again,
-  every enemy tiered up, endless until death. That is the "one more run" hook
-  the portal session needs, and it costs zero new content.
-- A floor is one arena from hand-authored templates filled from a seed: cover
-  blocks, spawn gates, a chest, and a gate that opens on the kill quota.
-- A floor is 30–45s; a full run is 7–9 minutes. Death or win both bank essence
-  and land on the interstitial — the existing `Phase`/`BreakThen` contract,
-  unchanged.
-- `run_time_left` survives as "floor time left" so the HUD, the pause gate and
-  the break watchdog keep working untouched.
+Mechanics follow the source game exactly; names and art are ours. Where the two
+differ, this document records the difference on purpose.
+
+- 3 stages × 5 rooms (15). Rooms 5, 10 and 15 are bosses; 15 is a win and
+  starts **Loop mode**: the same 15 rooms again, every enemy tiered up, endless
+  until death.
+- A room seals its doors until every enemy in it is dead. On the clear, one
+  chest opens in the middle of the floor, and the doors unlock. **Doors are
+  exits, not rewards** — they carry nothing.
+- A **blessing** (choose 1 of 3, 7 slots, lasts the whole run) is offered at
+  rooms 1, 3, 5, 8, 10 and 15, and nowhere else.
+- **Champion rooms** appear on rooms 4, 8 and 13: every enemy wears the
+  champion shell at 2.5× health. They are optional fights.
+- Death banks essence and lands on the interstitial — the `Phase`/`BreakThen`
+  contract, unchanged.
 
 ## Controls
 
-| Surface | Move | Aim | Fire |
-| --- | --- | --- | --- |
-| Touch | left stick (existing `ui/touch.rs`) | auto-aim + right-half nudge | hold fire button |
-| Keyboard | WASD/arrows | mouse position | hold mouse |
-| Gamepad | left stick | right stick | hold RT |
+| Surface | Move | Aim | Fire | Dash | Skills | Swap |
+| --- | --- | --- | --- | --- | --- | --- |
+| Touch | left stick | auto-aim, right stick nudges | hold fire / aim stick | dash button | two skill buttons | swap button |
+| Keyboard | WASD/arrows | mouse | hold mouse or `J` | `Space` / right click | `E`, `Q` | `Tab` |
 
-Auto-aim is a Soul Knight staple and the reason the genre works on touch: the
-sim aims at the nearest enemy within a cone of the stick direction (or a radius
-around the player when the stick is centred). Mouse and right-stick aim override
-it. `aim: Vec2` joins `dir` in `InputState`; the shell merges all three sources
-the way `dir` is merged today.
+**Auto-aim is always on** and picks the nearest enemy inside a cone around the
+stick; the cursor and the right stick override it. This is the control the
+genre runs on, so it is never switched off.
+
+**The attack button is context sensitive**: with something in melee range it
+becomes a free knife swipe that costs no energy; otherwise it fires. Standing
+in a boar's face and swinging is a real answer, and it is the panic button when
+the pool is empty.
 
 ## Player
 
-- HP, contact damage, 0.6s invulnerability with knockback. A dash with brief
-  i-frames, on a cooldown. Movement, radius and clamping stay `PLAYER_*` in
-  `state.rs`.
-- **Characters** replace skins: 5 warriors, each a passive plus one active skill
-  on a cooldown button. Start with Volt (fast fire). Unlock with essence:
-  Bramble (lifesteal on hit), Cinder (burning bullets), Tide (dash leaves a
-  shock), Quartz (shield that blocks one hit per floor), Null (bullets pierce).
-  This is the character sheet, priced and data-driven — no gameplay branches
-  per character beyond passives read from a table.
+The source game's model, unchanged:
+
+- **Health** never regenerates. **Armor** absorbs before health and returns at
+  1/s after 3 seconds out of combat. **Energy** is ammunition and never returns
+  on its own: every point comes from a chest, an orb or a boss. **Defense**
+  reduces damage on a diminishing curve (100 defense still removes only 12).
+- **Crit chance** is a flat percentage added to every weapon; a crit does double
+  damage. **Melee** is the knife, free, for when something is in your face.
+- **Two weapons** are carried and swapped at will. Picking one up pushes the
+  other onto the floor rather than destroying it.
+- Post-hit mercy frames are 0.55s.
+- **Characters** are stat lines plus two skills on separate cooldowns. Volt
+  (6/5/180) is the starter and the only one owned from the start; the rest cost
+  essence. Archetypes are deliberately spread: a 1-heart/9-armor bulwark, a
+  9-heart/1-armor berserker, a 3-heart/deep-pool caster, a high-crit roller.
 
 ## Weapons
 
-Energy, not ammo: each weapon carries an energy pool that drains while firing
-and regenerates when holstered. No ammo resets, no dry runs, but no infinite
-spam either. One table in `sim/weapons.rs`, keyed by enum; fire is
-(weapon, pos, aim, rng) pushing bullets.
+One table in `sim/weapons.rs`, four numbers each: damage, energy cost, an
+inaccuracy cone, and crit chance. Plus the shapes a gun makes.
 
-| Weapon | Behaviour | Energy |
-| --- | --- | --- |
-| Sparks (starter) | fast single shot | cheap, never empty |
-| Thistle | shotgun cone of 5 | mid |
-| Lance | piercing beam, hits 3 | mid |
-| Arc Rod | chain to nearest, chains 2, no bullet entity | high |
-| Mortar | lobbed AoE | high |
-| Echo | fires the last weapon you carried alongside Sparks | mid |
+| Weapon | Behaviour |
+| --- | --- |
+| Sparks (starter) | cheap single shot |
+| Thistle | five-pellet cone |
+| Lance | piercing beam, punches through three |
+| Arc Rod | lightning that chains between bodies |
+| Mortar | lobbed shell with a big splash |
 
-Weapons drop from enemies and chests at three tiers (common/rare/epic: tier
-scales damage and size, never behaviour). **Forge**: use a weapon 8 times and it
-unlocks for the armory; parts from bosses craft the rares. Both are pure save
-data.
+Five rarities scale damage and size only, never behaviour. **One attachment per
+weapon**, rolled on drops: damage, cheaper shots, an extra round, a narrower
+cone, faster, crit-pierce, or an elemental stone. A second attachment pops the
+first onto the floor.
+
+**The forge takes a weapon after a number of *picks* set by its rarity**: 2 for
+common, 3 uncommon, 4 rare, 6 very rare, 6 epic. Not a flat count of shots.
 
 ## Buffs
 
-Floor pickups grant one temporary buff for the rest of the floor: damage, fire
-rate, extra projectile, piercing, shield, speed, homing. Two max at once, so a
-build emerges without a stat screen. The buff set is data, not UI.
+Seven slots, held for the whole run, offered three at a time at the six
+blessing levels. Taking one with the hand full replaces the oldest. The set
+covers hearts, armor, energy, crit, piercing crits, speed, elemental shots,
+extra rounds, pierce, damage, attack speed, cooldown, instant armor, crit
+healing, kill bursts, damage reduction and the one energy trickle the game
+otherwise never allows.
+
+## Status effects
+
+Burn, freeze, poison, stun, electrify, vulnerable — on both sides. Enemies
+shrug off half of every duration, and four fifths of it while enraged, so a
+status-heavy build cannot lock a boss down. Freeze and stun stop the player
+moving and firing, and pause the skill cooldowns while they last.
 
 ## Enemies
 
@@ -88,27 +110,35 @@ budget, so it is part of the AI, not decoration.
 
 | Enemy | Behaviour | Telegraph |
 | --- | --- | --- |
-| Wisp | chases, contact damage | none, slow and low HP |
-| Spitter | keeps distance, arcs shots | windup glow 0.35s |
-| Ram | paces, then dashes in a line | crouch/flash 0.4s |
-| Bloom | chases, splits into 2 motes on death | none, the split is the surprise |
-| Weaver | orbits, fires spread at range | raise 0.3s |
-| Boss: Kiln (5), Spire (10), Hollow King (15) | phase loops of bursts + adds | raise before each burst |
+| Grunt | stops at range, fires once | 0.3s |
+| Boar | charges in a straight line, 2 contact damage | 0.45s crouch |
+| Shaman | fires three shots that split on impact | 0.35s |
+| Cactus | never moves, throws a returning boomerang | 0.3s |
+| Flower | never moves, spits a nine-way fan | 0.25s |
+| Giant | stomp, five clumps that burst where they land | 0.6s |
+| Elite Archer | draws a line, then a fast knockback arrow | 0.7s |
+| Bosses (rooms 5, 10, 15) | rings of shots, aimed volleys, adds | 0.55s |
 
-Live caps: 40 enemies, 200 bullets, 24 pickups. Over cap the spawner stalls
-rather than drops frames. Loop mode multiplies HP and speed by 1 + 0.25×loop.
+**Only the boars and the bosses hurt by touch.** A grunt walking into you is
+not a hit; that rule is the difference between a run and a coin flip.
+
+Bosses **enrage once, below half health, and stay enraged**: faster volleys,
+more shots, faster projectiles, faster status recovery.
+
+Live caps: 24 enemies, 200 bullets. Over cap the spawner stalls rather than
+drops frames. Loop mode multiplies health and speed by loop.
 
 ## Meta-progression
 
-- Currency: **essence** (enemy drops, chests, boss kills, floor clear).
-- Essence spends on: characters, weapon blueprints at the forge, buff slots.
-- Save grows: `essence`, `best_floor`, `total_runs`, `wins`, `loop`,
-  `characters: Vec<CharacterId>`, `weapon_uses: Map<WeaponId, u32>`,
-  `unlocked_weapons: Vec<WeaponId>`, `parts`, `schema: u32`.
+Two currencies, as in the source: **coins** are earned during a run and spent
+inside it, **essence** banks at the end and buys characters and weapons
+out of run.
+
+- Save: `essence`, `best_floor`, `total_runs`, `wins`, `loops`, `characters`,
+  `weapons`, `picks` (forge progress), `uses`, `schema`.
 - Cloud merge folds each field the way `best_score` folds today; a newer local
   `schema` wins on conflict.
-- Stretch, only after the run is fun: daily challenge (fixed seed, 3 buffs,
-  3 debuffs), achievements.
+- Stretch, only after the run is fun: pets, daily challenge, achievements.
 
 ## Art direction
 
@@ -156,13 +186,12 @@ floor clear, boss telegraph. Mute stays player-owned in the save.
 
 ## UI
 
-960×540 design grid, unchanged. Hearts top-left, energy pips under them,
-essence chip top-center, floor pips and stage name top-right beside the
-existing pause/mute icon buttons. Skill button bottom-right above the fire
-button; the aim zone is the whole right play area and draws nothing. Death panel
-gains one line: essence banked + best floor. Menu gains the armory (weapon
-cards with forge counts and essence prices) and the character row — the only
-two new screens.
+960×540 design grid, unchanged. Three bars top-left (hearts, armor, energy),
+coin and room chips across the top, the corner cluster on the right. Two skill
+buttons and a swap button bottom-right above the dash. Buff slots sit under the
+weapon chip. Death panel gains one line: essence banked + best room. The menu
+gains the warriors row (stat line, both skills, price) and the armory (forge
+progress or price) — the only two new screens.
 
 ## Performance budget
 
