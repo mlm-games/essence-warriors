@@ -24,21 +24,12 @@ impl SfxCue {
             Self::Ui => "ui",
             Self::Death => "death",
             Self::Revive => "revive",
+            Self::Skill => "skill",
+            Self::Buff => "buff",
+            Self::Chest => "chest",
+            Self::Door => "door",
         }
     }
-
-    const ALL: [SfxCue; 10] = [
-        SfxCue::Shoot,
-        SfxCue::Hit,
-        SfxCue::Hurt,
-        SfxCue::Dash,
-        SfxCue::Floor,
-        SfxCue::Boss,
-        SfxCue::Pickup,
-        SfxCue::Ui,
-        SfxCue::Death,
-        SfxCue::Revive,
-    ];
 }
 
 pub struct AudioDirector {
@@ -91,6 +82,10 @@ fn render_blip(cue: SfxCue, rng: &mut Rng) -> Vec<f32> {
         SfxCue::Ui => (1600, 440.0, 660.0, 0.10, 0.0),
         SfxCue::Death => (7000, 320.0, 90.0, 0.55, 0.35),
         SfxCue::Revive => (6000, 330.0, 990.0, 0.45, 0.0),
+        SfxCue::Skill => (2600, 180.0, 880.0, 0.28, 0.18),
+        SfxCue::Buff => (1800, 520.0, 1180.0, 0.22, 0.0),
+        SfxCue::Chest => (3000, 260.0, 1320.0, 0.34, 0.06),
+        SfxCue::Door => (1600, 300.0, 700.0, 0.18, 0.0),
     };
     let jitter = 0.98 + 0.04 * rng.randf();
     let mut out = Vec::with_capacity(frames);

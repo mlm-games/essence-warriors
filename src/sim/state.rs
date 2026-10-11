@@ -1,15 +1,18 @@
 //! Run state machine, the player, and everything the fixed schedule touches.
 //! Keep the phase machine and the ad calls: that is the template's contract.
-//! The run climbs 3 stages of 5 floors, then loops forever.
+//! The run climbs 3 stages of 5 rooms, then loops forever.
 
 use bevy_ecs::prelude::*;
 use glam::Vec2;
 
 use super::arena;
+use super::buffs::BuffId;
 use super::enemies;
+use super::heroes::CharacterId;
 use super::platform::Platform;
+use super::rooms::{self, Reward, RoomKind};
 use super::save::SaveGame;
-use super::weapons::{self, WeaponId};
+use super::weapons::{self, Prop, Tier, WeaponId};
 
 /// The fixed design view, in design units.
 pub const WORLD: [f32; 2] = [960.0, 540.0];
@@ -51,6 +54,8 @@ pub enum BreakThen {
 pub enum Panel {
     Main,
     Death,
+    Warriors,
+    Armory,
     None,
 }
 
@@ -59,24 +64,30 @@ pub struct RunState {
     pub phase: Phase,
     pub panel: Panel,
     pub paused: bool,
-    /// The floor within the stage, 1..=MAX_FLOOR.
+    /// The room within the stage, 1..=MAX_FLOOR.
     pub floor: u32,
     pub stage: u32,
     /// Runs cleared end to end; every one after the first tiers the game up.
     pub loop_: u32,
-    /// Kills this floor, against `quota`.
+    /// Kills this room, against `quota`.
     pub kills: u32,
     pub quota: u32,
-    /// The floor's boss is dead: the gate is open.
+    /// Enemies still owed on this room: the roster plus everything alive.
+    pub remaining: u32,
+    /// The room's boss is dead: the gate is open.
     pub boss_down: bool,
     pub essence: i32,
     pub best: u32,
-    /// The run that just ended set a new best floor.
+    /// The run that just ended set a new best room.
     pub record: bool,
     pub revives_left: i32,
     pub transition: bool,
     pub revive_pending: bool,
     pub break_t: f32,
+    /// The warrior this run was started with.
+    pub character: CharacterId,
+    /// Shots pulled per weapon this run, folded into the forge at the end.
+    pub used: [u32; 5],
 }
 
 impl Default for RunState {
@@ -90,6 +101,7 @@ impl Default for RunState {
             loop_: 0,
             kills: 0,
             quota: 10,
+            remaining: 0,
             boss_down: false,
             essence: 0,
             best: 0,
@@ -98,6 +110,8 @@ impl Default for RunState {
             revive_pending: false,
             break_t: 0.0,
             record: false,
+            character: CharacterId::Volt,
+            used: [0; 5],
         }
     }
 }
@@ -114,41 +128,50 @@ impl RunState {
     pub fn modal(&self) -> bool {
         matches!(self.phase, Phase::Break(_)) || self.revive_pending
     }
-
-    /// Boss floors clear on the boss, everything else on the kill quota.
-    pub fn floor_cleared(&self) -> bool {
-        if arena::boss_of(self.floor).is_some() {
-            self.boss_down && self.kills >= self.quota
-        } else {
-            self.kills >= self.quota
-        }
-    }
 }
 
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Player {
     pub pos: Vec2,
     pub hp: i32,
+    /// Blocks that eat a hit before a heart does. A warden's whole identity.
+    pub shield: i32,
     /// Frames of mercy after a hit.
     pub invuln: f32,
     pub dash_t: f32,
     pub dash_cd: f32,
     pub dash_dir: Vec2,
     pub weapon: WeaponId,
+    pub tier: Tier,
+    /// The properties the carried weapon rolled with.
+    pub props: [Option<Prop>; 2],
+    /// The two buff slots, the build the HUD shows.
+    pub buffs: [Option<BuffId>; 2],
+    pub character: CharacterId,
+    pub skill_cd: f32,
+    /// Seconds of doubled fire rate left, Overdrive.
+    pub overdrive_t: f32,
     pub energy: f32,
     pub fire_cd: f32,
 }
 
 impl Player {
-    pub fn new(pos: Vec2) -> Self {
+    pub fn new(pos: Vec2, character: CharacterId) -> Self {
         Self {
             pos,
             hp: MAX_HP,
+            shield: 0,
             invuln: 0.0,
             dash_t: 0.0,
             dash_cd: 0.0,
             dash_dir: Vec2::ZERO,
             weapon: WeaponId::Sparks,
+            tier: Tier::Common,
+            props: [None, None],
+            buffs: [None, None],
+            character,
+            skill_cd: 0.0,
+            overdrive_t: 0.0,
             energy: weapons::def(WeaponId::Sparks).energy_max,
             fire_cd: 0.0,
         }
@@ -168,39 +191,75 @@ pub struct Bullet {
     pub r: f32,
     pub aoe: f32,
     pub friendly: bool,
+    /// Damage per second the hit body burns for, and how long it is slowed.
+    pub burn: f32,
+    pub slow: f32,
+    /// How hard the shot shoves whatever it lands on.
+    pub knock: f32,
 }
 
 impl Bullet {
-    pub fn new(
-        pos: Vec2,
-        vel: Vec2,
-        life: f32,
-        dmg: f32,
-        pierce: u8,
-        r: f32,
-        aoe: f32,
-        friendly: bool,
-    ) -> Self {
+    /// A plain shot. Everything else is a builder on top of this, so a new
+    /// property never changes the call sites that do not care about it.
+    pub fn shot(pos: Vec2, vel: Vec2, life: f32, dmg: f32, r: f32, friendly: bool) -> Self {
         Self {
             pos,
             vel,
             life,
             dmg,
-            pierce,
+            pierce: 0,
             hits: 0,
             r,
-            aoe,
+            aoe: 0.0,
             friendly,
+            burn: 0.0,
+            slow: 0.0,
+            knock: 0.0,
         }
+    }
+
+    pub fn pierce(mut self, pierce: u8) -> Self {
+        self.pierce = pierce;
+        self
+    }
+
+    pub fn aoe(mut self, aoe: f32) -> Self {
+        self.aoe = aoe;
+        self
+    }
+
+    pub fn element(mut self, burn: f32, slow: f32) -> Self {
+        self.burn = burn;
+        self.slow = slow;
+        self
+    }
+
+    pub fn knock(mut self, knock: f32) -> Self {
+        self.knock = knock;
+        self
     }
 }
 
-/// Essence on the floor, and the weapon a drop carries.
+/// What a pickup on the floor pays out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EssencePickup {
+    Essence {
+        amount: i32,
+    },
+    Weapon {
+        id: WeaponId,
+        tier: Tier,
+        props: [Option<Prop>; 2],
+    },
+    Heart,
+}
+
+/// A pickup lying in the arena.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Essence {
     pub pos: Vec2,
     pub bob: f32,
-    pub weapon: Option<WeaponId>,
+    pub pickup: EssencePickup,
 }
 
 /// Live input, fed by the shell from the keyboard, the sticks and the mouse.
@@ -212,6 +271,10 @@ pub struct InputState {
     pub firing: bool,
     /// A dash was requested this frame; the schedule clears it.
     pub dash: bool,
+    /// A skill press edge; the skill system clears it.
+    pub skill: bool,
+    /// No pointer and no stick: pick the target instead of the direction.
+    pub auto_aim: bool,
 }
 
 /// Scene changes run through a gold-disc iris wipe: the disc closes, the scene
@@ -237,8 +300,8 @@ pub enum TransitionPhase {
 pub enum PendingAction {
     Start,
     Menu,
-    /// The floor's quota is met: rebuild the arena one floor down.
-    NextFloor,
+    /// A door was taken: pay it out and build the room on the other side.
+    NextRoom(Reward),
     /// The run is over, floor 15 included: bank and leave for the menu.
     RunOver,
 }
@@ -308,7 +371,7 @@ pub fn transition_system(world: &mut World) {
     match action {
         Some(PendingAction::Start) => start_run(world),
         Some(PendingAction::Menu) => to_menu(world),
-        Some(PendingAction::NextFloor) => next_floor(world),
+        Some(PendingAction::NextRoom(reward)) => next_room(world, reward),
         Some(PendingAction::RunOver) => to_menu(world),
         None => {}
     }
@@ -323,6 +386,15 @@ pub struct Intents {
     pub menu: bool,
     pub toggle_pause: bool,
     pub toggle_mute: bool,
+    pub warriors: bool,
+    pub armory: bool,
+    pub back: bool,
+    /// Pick a warrior by table index.
+    pub select_character: Option<u8>,
+    /// Pay essence for a warrior by table index.
+    pub buy_character: Option<u8>,
+    /// Pay essence for a weapon by table index.
+    pub buy_weapon: Option<u8>,
 }
 
 /// Score popups and pickup bursts.
@@ -350,10 +422,37 @@ pub enum SfxCue {
     Ui,
     Death,
     Revive,
+    Skill,
+    Buff,
+    Chest,
+    Door,
+}
+
+impl SfxCue {
+    pub const ALL: [SfxCue; 14] = [
+        SfxCue::Shoot,
+        SfxCue::Hit,
+        SfxCue::Hurt,
+        SfxCue::Dash,
+        SfxCue::Floor,
+        SfxCue::Boss,
+        SfxCue::Pickup,
+        SfxCue::Ui,
+        SfxCue::Death,
+        SfxCue::Revive,
+        SfxCue::Skill,
+        SfxCue::Buff,
+        SfxCue::Chest,
+        SfxCue::Door,
+    ];
 }
 
 /// Menu -> run.
 pub fn start_run(world: &mut World) {
+    let character = {
+        let save = world.resource::<SaveGame>();
+        super::progression::playable(&save.data, world.resource::<RunState>().character)
+    };
     clear_entities(world);
     {
         let mut run = world.resource_mut::<RunState>();
@@ -369,9 +468,11 @@ pub fn start_run(world: &mut World) {
         run.record = false;
         run.revives_left = MAX_REVIVES;
         run.revive_pending = false;
+        run.character = character;
+        run.used = [0; 5];
     }
-    build_floor(world, 1);
-    let mut player = Player::new(Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.62));
+    build_room(world, 1);
+    let mut player = Player::new(spawn_point(), character);
     player.invuln = 1.8;
     world.spawn(player);
     world.resource_mut::<Platform>().gameplay_start();
@@ -379,8 +480,8 @@ pub fn start_run(world: &mut World) {
     queue_sfx(world, SfxCue::Ui);
 }
 
-/// The quota is met: the wipe closes, the arena rebuilds one floor down.
-pub fn next_floor(world: &mut World) {
+/// A door was taken: pay it out, then build the room on the other side.
+pub fn next_room(world: &mut World, reward: Reward) {
     let cleared_boss_floor = arena::boss_of(world.resource::<RunState>().floor).is_some();
     let floor = {
         let mut run = world.resource_mut::<RunState>();
@@ -398,16 +499,22 @@ pub fn next_floor(world: &mut World) {
         run.floor
     };
     clear_arena(world);
-    build_floor(world, floor);
+    build_room(world, floor);
+    let mut rng =
+        super::rng::Rng::new(floor as u64 * 7717 + world.resource::<RunState>().loop_ as u64);
+    rooms::grant_reward(world, reward, &mut rng);
+    let character = world.resource::<RunState>().character;
     let mut q = world.query::<&mut Player>();
     if let Some(mut player) = q.iter_mut(world).next() {
         let spec = weapons::def(player.weapon);
-        player.pos = Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.62);
+        player.pos = spawn_point();
         player.energy = spec.energy_max;
         player.dash_t = 0.0;
         player.dash_cd = 0.0;
         player.invuln = 1.2;
-        // A boss floor pays a heart back, so a long run stays sustainable.
+        player.skill_cd = 0.0;
+        player.shield = heroes_room_shield(character);
+        // A boss room pays a heart back, so a long run stays sustainable.
         if cleared_boss_floor {
             player.hp = (player.hp + 1).min(MAX_HP);
         }
@@ -415,14 +522,22 @@ pub fn next_floor(world: &mut World) {
     queue_sfx(world, SfxCue::Floor);
 }
 
-/// Build the arena for the floor the run is on and queue its roster.
-fn build_floor(world: &mut World, floor: u32) {
+fn spawn_point() -> Vec2 {
+    Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.62)
+}
+
+fn heroes_room_shield(character: CharacterId) -> i32 {
+    super::heroes::room_shield(character)
+}
+
+/// Build the room for the floor the run is on: cover, roster and doors.
+fn build_room(world: &mut World, floor: u32) {
     let loop_ = world.resource::<RunState>().loop_;
-    let arena = arena::build(floor, loop_);
+    let (arena, room) = rooms::build(floor, loop_);
     let quota = arena.queue.len() as u32;
-    let mut run = world.resource_mut::<RunState>();
-    run.quota = quota;
     world.insert_resource(arena);
+    world.insert_resource(room);
+    world.resource_mut::<RunState>().quota = quota;
 }
 
 /// The run ends: bank the essence, then show the interstitial.
@@ -431,19 +546,12 @@ pub fn end_run(world: &mut World) {
     let gained = run.essence as i64;
     let floor = run.floor;
     let loop_ = run.loop_;
+    let character = run.character;
+    let used = run.used;
     let before_best = world.resource::<SaveGame>().data.best_floor;
     let (essence, best) = {
         let mut save = world.resource_mut::<SaveGame>();
-        save.data.essence += gained;
-        save.data.total_runs += 1;
-        save.data.best_floor = save.data.best_floor.max(floor);
-        if floor >= MAX_FLOOR {
-            save.data.wins += 1;
-        }
-        if loop_ > 0 {
-            save.data.loops = save.data.loops.max(loop_);
-        }
-        save.data.best_run_essence = save.data.best_run_essence.max(gained as i32);
+        super::progression::bank(&mut save.data, gained, floor, loop_, character, &used);
         save.save_data();
         (save.data.essence, save.data.best_floor)
     };
@@ -484,7 +592,7 @@ pub fn request_revive(world: &mut World) {
     run.break_t = super::platform::REWARD_TIMEOUT;
 }
 
-/// The rewarded ad paid out: keep the floor going.
+/// The rewarded ad paid out: keep the room going.
 fn apply_revive(world: &mut World) {
     world.resource_mut::<Platform>().gameplay_start();
     {
@@ -494,21 +602,23 @@ fn apply_revive(world: &mut World) {
         run.revives_left -= 1;
         run.revive_pending = false;
     }
+    let character = world.resource::<RunState>().character;
     let mut q = world.query::<&mut Player>();
     if let Some(mut player) = q.iter_mut(world).next() {
         player.hp = MAX_HP;
         player.invuln = 1.6;
         player.dash_t = 0.0;
         player.dash_cd = 0.0;
-        player.pos = Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.62);
+        player.shield = heroes_room_shield(character);
+        player.pos = spawn_point();
     }
     // The room that killed the player empties out: bullets go, enemies stay so
-    // the revive is a fight and not a free floor.
-    let bullets: Vec<bevy_ecs::entity::Entity> = world
-        .query_filtered::<bevy_ecs::entity::Entity, With<Bullet>>()
+    // the revive is a fight and not a free room.
+    for entity in world
+        .query_filtered::<Entity, With<Bullet>>()
         .iter(world)
-        .collect();
-    for entity in bullets {
+        .collect::<Vec<_>>()
+    {
         world.entity_mut(entity).despawn();
     }
     queue_sfx(world, SfxCue::Revive);
@@ -525,8 +635,9 @@ fn deny_revive(world: &mut World) {
 pub fn to_menu(world: &mut World) {
     world.resource_mut::<Platform>().gameplay_stop();
     clear_entities(world);
-    build_floor(world, world.resource::<RunState>().floor);
-    world.spawn(Player::new(Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.62)));
+    let character = world.resource::<RunState>().character;
+    build_room(world, 1);
+    world.spawn(Player::new(spawn_point(), character));
     let mut run = world.resource_mut::<RunState>();
     run.phase = Phase::Menu;
     run.panel = Panel::Main;
@@ -566,6 +677,18 @@ pub fn apply_intents(world: &mut World) {
         log::info!("essence-warriors: muted {muted}");
     }
     let transitioning = world.resource::<Transition>().running();
+    if phase == Phase::Menu {
+        super::progression::apply(world, &intents);
+    }
+    if intents.warriors && phase == Phase::Menu && !transitioning {
+        set_panel(world, Panel::Warriors);
+    }
+    if intents.armory && phase == Phase::Menu && !transitioning {
+        set_panel(world, Panel::Armory);
+    }
+    if intents.back && phase == Phase::Menu && !transitioning {
+        set_panel(world, Panel::Main);
+    }
     if intents.play && phase == Phase::Menu && panel != Panel::None && !transitioning {
         begin(world, PendingAction::Start);
     }
@@ -580,23 +703,28 @@ pub fn apply_intents(world: &mut World) {
     }
 }
 
+fn set_panel(world: &mut World, panel: Panel) {
+    world.resource_mut::<RunState>().panel = panel;
+    queue_sfx(world, SfxCue::Ui);
+}
+
 pub fn player_entity(world: &mut World) -> Option<Entity> {
     let mut q = world.query_filtered::<Entity, With<Player>>();
     q.iter(world).next()
 }
 
-/// The menu backdrop: an arena and a player standing in it.
+/// The menu backdrop: a room and a player standing in it.
 pub fn spawn_world(world: &mut World) {
     clear_entities(world);
-    let floor = world.resource::<RunState>().floor;
-    build_floor(world, floor);
-    world.spawn(Player::new(Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.62)));
+    let character = world.resource::<RunState>().character;
+    build_room(world, 1);
+    world.spawn(Player::new(spawn_point(), character));
 }
 
-/// Empty the floor: enemies, bullets, juice, input. The player survives.
+/// Empty the room: enemies, bullets, juice, input. The player survives.
 pub fn clear_arena(world: &mut World) {
     for entity in world
-        .query_filtered::<Entity, Or<(With<enemies::Enemy>, With<Bullet>)>>()
+        .query_filtered::<Entity, Or<(With<enemies::Enemy>, With<Bullet>, With<Essence>)>>()
         .iter(world)
         .collect::<Vec<_>>()
     {
@@ -626,6 +754,7 @@ fn clear_juice(world: &mut World) {
     input.aim = Vec2::ZERO;
     input.firing = false;
     input.dash = false;
+    input.skill = false;
 }
 
 pub fn queue_sfx(world: &mut World, cue: SfxCue) {
@@ -693,6 +822,14 @@ fn resolve_break(world: &mut World, then: BreakThen) {
             }
         }
     }
+}
+
+/// The room name, for the banner that reads on entry.
+pub fn room_kind(world: &World) -> RoomKind {
+    world
+        .get_resource::<rooms::Room>()
+        .map(|room| room.kind)
+        .unwrap_or(RoomKind::Fight)
 }
 
 #[cfg(test)]

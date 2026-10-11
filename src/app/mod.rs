@@ -30,8 +30,8 @@ use crate::sim::state::{
 use crate::sim::{platform as sim_platform, state};
 use crate::ui::palette;
 use crate::ui::{
-    DashHandle, SharedUi, Sink, TouchHandle, UiAction, UiActions, compose_root, drain_actions,
-    sync_shared_ui,
+    DashHandle, SharedUi, Sink, SkillHandle, TouchHandle, UiAction, UiActions, compose_root,
+    drain_actions, sync_shared_ui,
 };
 
 use self::audio::AudioDirector;
@@ -83,6 +83,7 @@ impl App {
         let save = SaveGame::new();
         let muted = save.data.muted;
         let best = save.data.best_floor;
+        let character = save.data.character();
         sim.world.insert_resource(save);
         sim.world.init_resource::<UiActions>();
         sim.world.insert_resource(RunState {
@@ -96,9 +97,11 @@ impl App {
         sim.world.insert_resource(sim_platform::Platform::default());
         sim.world.insert_resource(Transition::default());
         spawn_world(&mut sim.world);
+        sim.world.resource_mut::<RunState>().character = character;
         let touch: TouchHandle = Default::default();
         let aim: TouchHandle = Default::default();
         let dash: DashHandle = Default::default();
+        let skill: SkillHandle = Default::default();
         Self {
             sim,
             platform: host,
@@ -109,6 +112,7 @@ impl App {
                 move_stick: touch,
                 aim,
                 dash_btn: dash,
+                skill_btn: skill,
                 ..SharedUi::default()
             },
             rigs: Rigs::new(),
@@ -210,10 +214,13 @@ impl App {
             .iter(&self.sim.world)
             .next()
             .map(|p| p.pos);
+        // A cursor aims where it points; a thumb has no cursor, so the sim
+        // picks the target instead and the stick only nudges the choice.
+        let cursor = self.cursor_in_design(sched);
         let mut aim = if aim_stick.length_squared() > 0.02 {
             aim_stick.normalize_or_zero()
         } else {
-            match (player_pos, self.cursor_in_design(sched)) {
+            match (player_pos, cursor) {
                 (Some(pos), Some(at)) => {
                     let delta = at - pos;
                     if delta.length_squared() > 4.0 {
@@ -225,8 +232,9 @@ impl App {
                 _ => Vec2::ZERO,
             }
         };
-        // Nothing to aim at yet: shoot where you walk, so the first floor
-        // never feels like a dead stick.
+        let auto_aim = cursor.is_none();
+        // Nothing to aim at yet: shoot where you walk, so the first room never
+        // feels like a dead stick.
         if aim.length_squared() < 0.02 && dir.length_squared() > 0.02 {
             aim = dir.normalize_or_zero();
         }
@@ -236,6 +244,9 @@ impl App {
         let dash = self.ui.dash_btn.borrow().down
             || sched.mouse_secondary
             || self.pressed(PhysicalKey::Space);
+        let skill = self.ui.skill_btn.borrow().pressed
+            || self.pressed(PhysicalKey::KeyE)
+            || self.pressed(PhysicalKey::KeyQ);
 
         let playing = self.sim.world.resource::<RunState>().playing();
         // A finger that is still down when the run ends must not keep walking
@@ -244,6 +255,7 @@ impl App {
             self.ui.move_stick.borrow_mut().release();
             self.ui.aim.borrow_mut().release();
             self.ui.dash_btn.borrow_mut().down = false;
+            self.ui.skill_btn.borrow_mut().pressed = false;
         }
         {
             let mut input = self.sim.world.resource_mut::<state::InputState>();
@@ -251,6 +263,8 @@ impl App {
             input.aim = aim;
             input.firing = firing;
             input.dash = dash;
+            input.skill = skill;
+            input.auto_aim = auto_aim;
         }
         self.was_held = self.held.clone();
     }
@@ -285,6 +299,12 @@ impl App {
             UiAction::Menu => intents.menu = true,
             UiAction::Pause => intents.toggle_pause = true,
             UiAction::Mute => intents.toggle_mute = true,
+            UiAction::Warriors => intents.warriors = true,
+            UiAction::Armory => intents.armory = true,
+            UiAction::Back => intents.back = true,
+            UiAction::SelectCharacter(index) => intents.select_character = Some(index),
+            UiAction::BuyCharacter(index) => intents.buy_character = Some(index),
+            UiAction::BuyWeapon(index) => intents.buy_weapon = Some(index),
         }
     }
 

@@ -1,20 +1,21 @@
 //! Virtual sticks: the move stick on the left of the screen, the aim stick on
-//! the right, each floating where the pointer lands. Mouse drags drive the
-//! move stick too, so desktop is playable without a keyboard. The dash button
-//! sits between them, above the aim zone.
+//! the right, each floating where the pointer lands. The dash button sits
+//! between them and the skill button above it, so both thumbs keep their own
+//! controls: left hand moves, right hand aims, fires, dashes and casts.
 
 use glam::Vec2;
 use repose_core::input::{PointerEvent, PointerKind};
-use repose_core::prelude::{Modifier, View};
+use repose_core::prelude::{AlignItems, JustifyContent, Modifier, View};
 use repose_core::{Vec2 as CoreVec2, locals};
 use repose_ui::{Box as RBox, Spacer, ViewExt as _, ZStack};
 
 use super::{SharedUi, palette};
-use palette::{TOUCH_BG, TOUCH_CENTER, TOUCH_KNOB, TOUCH_KNOB_DARK, TOUCH_RING, TOUCH_SHADOW};
+use palette::{
+    GOLD, INK, TOUCH_BG, TOUCH_CENTER, TOUCH_KNOB, TOUCH_KNOB_DARK, TOUCH_RING, TOUCH_SHADOW, mix,
+};
 
 /// How far the knob travels from the origin, in design units.
 const MAX_R: f32 = 46.0;
-/// The move stick only claims the left of the screen.
 /// The move stick claims the left of the screen, the aim stick the rest below
 /// the HUD row so the corner icons stay reachable. Anchors, not pixels.
 const MOVE_ZONE: [f32; 4] = [0.0, 0.0, 0.45, 1.0];
@@ -71,15 +72,18 @@ pub fn compose(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
         ui.move_stick.borrow_mut().release();
         ui.aim.borrow_mut().release();
         ui.dash_btn.borrow_mut().down = false;
+        ui.skill_btn.borrow_mut().pressed = false;
         return Spacer();
     }
     let move_zone = stick_zone(ui.move_stick.clone(), s, vp, MOVE_ZONE, false);
     let aim_zone = stick_zone(ui.aim.clone(), s, vp, AIM_ZONE, true);
     let dash = dash_button(ui, s, vp);
+    let skill = skill_button(ui, s, vp);
     ZStack(Modifier::new().fill_max_size()).child(vec![
         RBox(move_zone).child(Spacer()),
         RBox(aim_zone).child(Spacer()),
         dash,
+        skill,
         ring(ui.move_stick.clone(), s, vp),
         ring(ui.aim.clone(), s, vp),
     ])
@@ -171,8 +175,8 @@ fn ring(handle: super::TouchHandle, s: f32, vp: [f32; 2]) -> View {
 /// The dash button: held, not clicked, so the shell can see the press.
 fn dash_button(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
     let side = 58.0;
-    let x = vp[0] - side - 26.0;
-    let y = vp[1] - side - 26.0;
+    let x = vp[0] - side - 22.0;
+    let y = vp[1] - side - 22.0;
     let handle = ui.dash_btn.clone();
     RBox(
         palette::rect(vp, s, [0.0; 4], [x, y, x + side, y + side])
@@ -205,4 +209,71 @@ fn dash_button(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
             }),
     )
     .child(palette::icon("bolt", 30.0, s))
+}
+
+/// The skill button: a tap, not a hold, dimmed while it is on cooldown, with
+/// the remaining time swept off the face like a clock.
+fn skill_button(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
+    let side = 52.0;
+    let x = vp[0] - 2.0 * side - 34.0;
+    let y = vp[1] - side - 22.0;
+    let mid = [x + side * 0.5, y + side * 0.5];
+    let radius = side * 0.5;
+    let ready = ui.skill_cd <= 0.0;
+    let frac = if ui.skill_max > 0.0 {
+        (ui.skill_cd / ui.skill_max).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let handle = ui.skill_btn.clone();
+    let glyph = ui.skill_name.chars().next().unwrap_or('S').to_string();
+    ZStack(Modifier::new().fill_max_size()).child(vec![
+        palette::disc(vp, s, mid, radius + 4.0, INK),
+        palette::disc(
+            vp,
+            s,
+            mid,
+            radius,
+            if ready { GOLD } else { mix(GOLD, INK, 0.5) },
+        ),
+        palette::disc(
+            vp,
+            s,
+            [mid[0], mid[1] - (1.0 - frac) * radius],
+            radius,
+            mix(GOLD, INK, 0.6),
+        ),
+        RBox(
+            palette::rect(vp, s, [0.0; 4], [x, y, x + side, y + side])
+                .align_items(AlignItems::CENTER)
+                .justify_content(JustifyContent::CENTER)
+                .hit_passthrough(),
+        )
+        .child(palette::label(Modifier::new(), &glyph, 24.0, INK, s)),
+        RBox(
+            palette::rect(vp, s, [0.0; 4], [x, y, x + side, y + side])
+                .on_pointer_down({
+                    let handle = handle.clone();
+                    move |e: PointerEvent| {
+                        handle.borrow_mut().pressed = true;
+                        e.consume();
+                    }
+                })
+                .on_pointer_up({
+                    let handle = handle.clone();
+                    move |e: PointerEvent| {
+                        handle.borrow_mut().pressed = false;
+                        e.consume();
+                    }
+                })
+                .on_pointer_cancel({
+                    let handle = handle.clone();
+                    move |e: PointerEvent| {
+                        handle.borrow_mut().pressed = false;
+                        e.consume();
+                    }
+                }),
+        )
+        .child(Spacer()),
+    ])
 }

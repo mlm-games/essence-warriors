@@ -2,10 +2,14 @@
 //! during an ad, or while the host has the game suspended.
 
 pub mod arena;
+pub mod buffs;
 pub mod combat;
 pub mod enemies;
+pub mod heroes;
 pub mod platform;
+pub mod progression;
 pub mod rng;
+pub mod rooms;
 pub mod save;
 pub mod state;
 pub mod weapons;
@@ -16,6 +20,8 @@ pub fn build_schedule() -> Schedule {
     let mut s = Schedule::default();
     s.add_systems(
         (
+            heroes::use_skill,
+            heroes::skill_system,
             combat::player_system,
             weapons::energy_system,
             enemies::spawner,
@@ -25,7 +31,8 @@ pub fn build_schedule() -> Schedule {
             combat::contact,
             enemies::deaths,
             combat::pickups,
-            combat::floors,
+            enemies::count,
+            rooms::doors,
             state::pop_system,
         )
             .chain(),

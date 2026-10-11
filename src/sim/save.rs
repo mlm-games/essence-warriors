@@ -7,13 +7,17 @@ use game_utils::save_store::SaveStore;
 use game_utils::storage::FsStorage;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+use super::heroes::CharacterId;
+use super::weapons::WeaponId;
 
 const APP: &str = "essence-warriors.json";
 
 /// The cloud key `Bridge.storage` holds this save under.
 pub const CLOUD_KEY: &str = "essence_warriors_save";
 /// Bumping this drops fields a newer schema no longer understands.
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SaveData {
@@ -33,6 +37,23 @@ pub struct SaveData {
     pub loops: u32,
     #[serde(default)]
     pub muted: bool,
+    /// Warriors bought with essence, by table index order in the save file.
+    #[serde(default)]
+    pub characters: Vec<CharacterId>,
+    #[serde(default)]
+    pub selected: Option<CharacterId>,
+    /// Weapons taken to the armory by the forge or bought outright.
+    #[serde(default)]
+    pub weapons: Vec<WeaponId>,
+    /// Shots fired per weapon, by lowercase name, so the forge can count.
+    #[serde(default)]
+    pub uses: BTreeMap<String, u32>,
+}
+
+impl SaveData {
+    pub fn character(&self) -> CharacterId {
+        self.selected.unwrap_or(CharacterId::Volt)
+    }
 }
 
 #[derive(Resource, Clone, Debug)]
@@ -125,6 +146,26 @@ impl SaveGame {
         });
         self.field(cloud, "loops", |data, value: u32| {
             data.loops = data.loops.max(value);
+        });
+        self.field(cloud, "characters", |data, value: Vec<CharacterId>| {
+            for id in value {
+                if !data.characters.contains(&id) {
+                    data.characters.push(id);
+                }
+            }
+        });
+        self.field(cloud, "weapons", |data, value: Vec<WeaponId>| {
+            for id in value {
+                if !data.weapons.contains(&id) {
+                    data.weapons.push(id);
+                }
+            }
+        });
+        self.field(cloud, "uses", |data, value: BTreeMap<String, u32>| {
+            for (key, count) in value {
+                let entry = data.uses.entry(key).or_insert(0);
+                *entry = (*entry).max(count);
+            }
         });
         if let Some(muted) = cloud.get("muted").and_then(|v| v.as_bool()) {
             self.data.muted = muted;

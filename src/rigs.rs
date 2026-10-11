@@ -1,38 +1,68 @@
 //! The art layer: renamite rigs for the player and the pickups, drawn shapes
-//! for everything else until the authored rigs land. `.ren` text is the source
-//! of truth and what ships (`include_str!`); `repame-actors` paints each rig as
-//! a Repose view, so art is vector and resolution independent.
+//! for everything else. `.ren` text is the source of truth and what ships
+//! (`include_str!`); `repame-actors` paints each rig as a Repose view, so art
+//! is vector and resolution independent.
 //!
 //! Hosts are `Rc<RefCell<..>>` and therefore `!Send`: they live here in the
 //! shell, never in the sim world. The sim owns positions; this file turns them
-//! into surfaces and ticks playback.
+//! into surfaces and ticks playback. Every rig type gets a pool indexed by
+//! entity order and wraps at the cap, because one host per entity stops working
+//! the moment a floor holds more than a handful of bodies.
 
 use bevy_ecs::prelude::*;
 use glam::Vec2;
 use repame_actors::{PlayerHostRef, actors_view, host_from_str};
-use repose_core::Dp;
-use repose_core::RenderContext;
 use repose_core::prelude::{Color, Modifier, View};
+use repose_core::{Dp, RenderContext};
 use repose_ui::{Box as RBox, Spacer, ViewExt as _, ZStack};
 
+use crate::sim::arena::Arena;
 use crate::sim::enemies::{Enemy, EnemyKind, def, is_boss};
-use crate::sim::state::{Bullet, Essence, PLAYER_R, Player, Pops, RunState};
-use crate::ui::palette::{self, rect};
+use crate::sim::rooms::{Reward, Room};
+use crate::sim::state::{Bullet, Essence, EssencePickup, PLAYER_R, Player, Pops, RunState};
+use crate::sim::weapons::{Prop, Tier};
+use crate::ui::palette::{self, label, rect};
 
 const BACKDROP: &str = include_str!("../assets/rigs/backdrop.ren");
 const PLAYER: &str = include_str!("../assets/rigs/blob.ren");
 const COIN: &str = include_str!("../assets/rigs/coin.ren");
 const BURST: &str = include_str!("../assets/rigs/burst.ren");
 
-const PLAYER_HOSTS: usize = 1;
-const COIN_HOSTS: usize = 24;
+const COIN_HOSTS: usize = 28;
 const BURST_SLOTS: usize = 12;
+
+/// A rig type's worth of hosts, handed out by index and wrapped at the cap.
+struct Pool {
+    hosts: Vec<PlayerHostRef>,
+}
+
+impl Pool {
+    fn new(name: &str, source: &str, count: usize) -> Self {
+        let rig = |_: ()| {
+            host_from_str(source)
+                .unwrap_or_else(|error| panic!("rig {name} did not parse: {error}"))
+        };
+        Self {
+            hosts: (0..count).map(|_| rig(())).collect(),
+        }
+    }
+
+    fn at(&self, index: usize) -> PlayerHostRef {
+        self.hosts[index % self.hosts.len()].clone()
+    }
+
+    fn tick(&self, dt: f64) {
+        for host in &self.hosts {
+            host.borrow_mut().tick_playback_fixed(dt);
+        }
+    }
+}
 
 pub struct Rigs {
     backdrop: PlayerHostRef,
-    player: Vec<PlayerHostRef>,
-    coins: Vec<PlayerHostRef>,
-    bursts: Vec<PlayerHostRef>,
+    player: Pool,
+    coins: Pool,
+    bursts: Pool,
 }
 
 impl Default for Rigs {
@@ -43,15 +73,12 @@ impl Default for Rigs {
 
 impl Rigs {
     pub fn new() -> Self {
-        let rig = |name: &str, source: &str| {
-            host_from_str(source)
-                .unwrap_or_else(|error| panic!("rig {name} did not parse: {error}"))
-        };
         Self {
-            backdrop: rig("backdrop", BACKDROP),
-            player: (0..PLAYER_HOSTS).map(|_| rig("player", PLAYER)).collect(),
-            coins: (0..COIN_HOSTS).map(|_| rig("coin", COIN)).collect(),
-            bursts: (0..BURST_SLOTS).map(|_| rig("burst", BURST)).collect(),
+            backdrop: host_from_str(BACKDROP)
+                .unwrap_or_else(|error| panic!("rig backdrop did not parse: {error}")),
+            player: Pool::new("player", PLAYER, 1),
+            coins: Pool::new("coin", COIN, COIN_HOSTS),
+            bursts: Pool::new("burst", BURST, BURST_SLOTS),
         }
     }
 
@@ -62,9 +89,10 @@ impl Rigs {
             return;
         }
         let dt = f64::from(steps) / 60.0;
-        for host in self.player.iter().chain(&self.coins).chain(&self.bursts) {
-            host.borrow_mut().tick_playback_fixed(dt);
-        }
+        self.backdrop.borrow_mut().tick_playback_fixed(dt);
+        self.player.tick(dt);
+        self.coins.tick(dt);
+        self.bursts.tick(dt);
     }
 
     /// Everything below the UI. `vp` is the live surface in dp; the grid
@@ -72,15 +100,18 @@ impl Rigs {
     pub fn world_view(&self, world: &mut World, ctx: &RenderContext, vp: [f32; 2]) -> View {
         let s = grid_scale(vp);
         let mut layers = vec![self.backdrop_layer(ctx)];
+        layers.extend(self.cover_layers(world, vp, s));
         if world.resource::<RunState>().playing() {
-            self.enemy_layers(world, vp, s, &mut layers);
+            self.door_layers(world, vp, s, &mut layers);
+            self.enemy_layers(world, ctx, vp, s, &mut layers);
             self.bullet_layers(world, vp, s, &mut layers);
             self.essence_layers(world, ctx, vp, s, &mut layers);
             self.burst_layers(world, ctx, vp, s, &mut layers);
         }
         self.player_layer(world, ctx, vp, s, &mut layers);
-        let cover = self.cover_layers(world, vp, s);
-        layers.extend(cover);
+        if let Some(banner) = banner_view(world, vp, s) {
+            layers.push(banner);
+        }
         ZStack(Modifier::new().fill_max_size()).child(layers)
     }
 
@@ -99,69 +130,128 @@ impl Rigs {
         s: f32,
         layers: &mut Vec<View>,
     ) {
-        let Some((pos, invuln)) = world
+        let Some((pos, invuln, shield, dashing)) = world
             .query::<&Player>()
             .iter(world)
             .next()
-            .map(|p| (p.pos, p.invuln))
+            .map(|p| (p.pos, p.invuln, p.shield, p.dash_t > 0.0))
         else {
             return;
         };
+        if dashing {
+            layers.push(ring(vp, s, pos, PLAYER_R * 1.8, palette::CYAN));
+        }
+        if shield > 0 {
+            layers.push(ring(vp, s, pos, PLAYER_R * 1.35, palette::GOLD));
+        }
         layers.push(disc(vp, s, pos, PLAYER_R * 2.0, palette::CREAM));
-        for host in &self.player {
-            layers.push(box_(host.clone(), pos, PLAYER_R * 2.2, vp, s, ctx));
+        for index in 0..self.player.hosts.len() {
+            layers.push(box_(
+                self.player.at(index),
+                pos,
+                if dashing {
+                    PLAYER_R * 2.6
+                } else {
+                    PLAYER_R * 2.2
+                },
+                vp,
+                s,
+                ctx,
+            ));
         }
         if invuln > 0.0 {
             layers.push(ring(vp, s, pos, PLAYER_R * 1.5, palette::GOLD));
         }
     }
 
-    /// Enemies are colour-coded discs with an ink outline; a telegraphing
-    /// enemy wears an expanding ring before its dangerous frame.
-    fn enemy_layers(&self, world: &mut World, vp: [f32; 2], s: f32, layers: &mut Vec<View>) {
+    /// Enemies are colour-coded bodies with an ink outline and a cream eye; a
+    /// telegraphing enemy wears an expanding ring before its dangerous frame,
+    /// and an alight one burns coral.
+    fn enemy_layers(
+        &self,
+        world: &mut World,
+        ctx: &RenderContext,
+        vp: [f32; 2],
+        s: f32,
+        layers: &mut Vec<View>,
+    ) {
         let mut q = world.query::<&Enemy>();
-        let seen: Vec<(Vec2, f32, EnemyKind, f32, f32)> = q
+        let seen: Vec<(Vec2, EnemyKind, f32, f32, bool, bool)> = q
             .iter(world)
             .map(|enemy| {
                 (
                     enemy.pos,
-                    def(enemy.kind).radius,
                     enemy.kind,
                     enemy.teleg,
                     enemy.hit_flash,
+                    enemy.burn_t > 0.0,
+                    enemy.slow_t > 0.0,
                 )
             })
             .collect();
-        for (pos, radius, kind, teleg, flash) in seen {
-            let colour = enemy_colour(kind);
-            let fill = if flash > 0.0 { palette::CREAM } else { colour };
-            layers.push(disc(vp, s, pos, radius * 2.0, fill));
-            if is_boss(kind) {
-                layers.push(disc(vp, s, pos, radius * 2.6, palette::SCRIM));
+        for (pos, kind, teleg, flash, burning, slowed) in seen {
+            let radius = def(kind).radius;
+            let mut colour = enemy_colour(kind);
+            if burning {
+                colour = palette::mix(colour, palette::CORAL, 0.55);
             }
+            if slowed {
+                colour = palette::mix(colour, palette::GREEN, 0.45);
+            }
+            if flash > 0.0 {
+                colour = palette::CREAM;
+            }
+            if is_boss(kind) {
+                layers.push(ring(
+                    vp,
+                    s,
+                    pos,
+                    radius * 1.28,
+                    palette::mix(palette::GOLD, palette::CORAL, 0.4),
+                ));
+            }
+            layers.push(disc(vp, s, pos, radius * 2.0, colour));
+            layers.push(disc(
+                vp,
+                s,
+                pos + Vec2::new(0.0, -radius * 0.25),
+                radius * 0.62,
+                palette::CREAM,
+            ));
+            layers.push(disc(
+                vp,
+                s,
+                pos + Vec2::new(0.0, -radius * 0.25),
+                radius * 0.26,
+                palette::INK,
+            ));
             if teleg > 0.0 {
                 let grow = 1.0 + 0.6 * (1.0 - (teleg / def(kind).telegraph).clamp(0.0, 1.0));
-                layers.push(ring(vp, s, pos, radius * grow, colour));
+                layers.push(ring(vp, s, pos, radius * grow, palette::CREAM));
             }
         }
+        let _ = ctx;
     }
 
     fn bullet_layers(&self, world: &mut World, vp: [f32; 2], s: f32, layers: &mut Vec<View>) {
         let mut q = world.query::<&Bullet>();
-        let seen: Vec<(Vec2, f32, bool)> =
-            q.iter(world).map(|b| (b.pos, b.r, b.friendly)).collect();
-        for (pos, r, friendly) in seen {
-            layers.push(disc(
-                vp,
-                s,
-                pos,
-                (r * 2.0).max(8.0),
-                if friendly {
-                    palette::GOLD
-                } else {
-                    palette::CORAL
-                },
-            ));
+        let seen: Vec<(Vec2, Vec2, f32, bool)> = q
+            .iter(world)
+            .map(|b| (b.pos, b.vel, b.r, b.friendly))
+            .collect();
+        for (pos, vel, r, friendly) in seen {
+            let colour = if friendly {
+                palette::GOLD
+            } else {
+                palette::CORAL
+            };
+            if friendly && vel.length_squared() > 1.0 {
+                let dir = vel.normalize();
+                let tail = pos - dir * r * 3.2;
+                layers.push(capsule(vp, s, tail, pos, r * 1.7, colour));
+            } else {
+                layers.push(disc(vp, s, pos, (r * 2.0).max(9.0), colour));
+            }
         }
     }
 
@@ -174,15 +264,22 @@ impl Rigs {
         layers: &mut Vec<View>,
     ) {
         let mut q = world.query::<&Essence>();
-        let seen: Vec<(Vec2, bool)> = q.iter(world).map(|e| (e.pos, e.weapon.is_some())).collect();
-        for (index, (pos, is_weapon)) in seen.iter().enumerate() {
-            let size = if *is_weapon { 62.0 } else { 40.0 };
-            if *is_weapon {
-                layers.push(ring(vp, s, *pos, 30.0, palette::GOLD));
+        let seen: Vec<(Vec2, EssencePickup)> = q.iter(world).map(|e| (e.pos, e.pickup)).collect();
+        for (index, (pos, pickup)) in seen.iter().enumerate() {
+            match pickup {
+                EssencePickup::Essence { .. } => {
+                    layers.push(box_(self.coins.at(index), *pos, 40.0, vp, s, ctx));
+                }
+                EssencePickup::Heart => {
+                    layers.push(disc(vp, s, *pos, 34.0, palette::CORAL));
+                    layers.push(disc(vp, s, *pos, 14.0, palette::CREAM));
+                }
+                EssencePickup::Weapon { id, tier, props } => {
+                    layers.push(ring(vp, s, *pos, 34.0, tier_colour(*tier)));
+                    layers.push(disc(vp, s, *pos, 22.0, tier_colour(*tier)));
+                    layers.push(weapon_badge(vp, s, *pos, id.name(), props));
+                }
             }
-            let host = &self.coins[index % COIN_HOSTS];
-            let _ = ctx;
-            layers.push(box_(host.clone(), *pos, size, vp, s, ctx));
         }
     }
 
@@ -201,15 +298,14 @@ impl Rigs {
             .map(|(pos, t)| (*pos, *t))
             .collect();
         for (index, (pos, _)) in bursts.iter().enumerate() {
-            let host = &self.bursts[index % BURST_SLOTS];
-            layers.push(box_(host.clone(), *pos, 90.0, vp, s, ctx));
+            layers.push(box_(self.bursts.at(index), *pos, 96.0, vp, s, ctx));
         }
     }
 
-    /// Cover: ink blocks with a cream lip, so the arena reads as solid.
+    /// Cover: ink blocks with a lit top edge, so the arena reads as solid.
     fn cover_layers(&self, world: &mut World, vp: [f32; 2], s: f32) -> Vec<View> {
         let blocks: Vec<[f32; 4]> = world
-            .resource::<crate::sim::arena::Arena>()
+            .resource::<Arena>()
             .blocks
             .iter()
             .map(|block| [block.min.x, block.min.y, block.max.x, block.max.y])
@@ -219,13 +315,158 @@ impl Rigs {
             .map(|[x0, y0, x1, y1]| {
                 RBox(
                     rect(vp, s, [0.0; 4], [*x0, *y0, *x1, *y1])
-                        .background(palette::INK)
-                        .border(Dp(0.0), palette::INK, Dp(0.0)),
+                        .background(palette::SKY_DEEP)
+                        .border(Dp(3.0 * s), palette::INK, Dp(6.0 * s)),
                 )
                 .child(Spacer())
             })
             .collect()
     }
+
+    /// The doors: an arch per wall, dark while the room is still alive and
+    /// lit with its reward letter once it opens.
+    fn door_layers(&self, world: &mut World, vp: [f32; 2], s: f32, layers: &mut Vec<View>) {
+        let Some(room) = world.get_resource::<Room>().cloned() else {
+            return;
+        };
+        for door in &room.doors {
+            let colour = if room.open {
+                reward_colour(door.reward)
+            } else {
+                palette::mix(palette::INK, palette::SKY_DEEP, 0.6)
+            };
+            let pulse = if room.open && door.reward == Reward::Parts {
+                2.0
+            } else {
+                0.0
+            };
+            let width = 92.0;
+            let height = 34.0;
+            let at = door.pos;
+            let box_rect = match door.side {
+                crate::sim::rooms::Side::North => [
+                    at.x - width * 0.5,
+                    at.y - height * 0.5,
+                    at.x + width * 0.5,
+                    at.y + height * 0.5,
+                ],
+                crate::sim::rooms::Side::South => [
+                    at.x - width * 0.5,
+                    at.y - height * 0.5,
+                    at.x + width * 0.5,
+                    at.y + height * 0.5,
+                ],
+                crate::sim::rooms::Side::West => [
+                    at.x - height * 0.5,
+                    at.y - width * 0.5,
+                    at.x + height * 0.5,
+                    at.y + width * 0.5,
+                ],
+                crate::sim::rooms::Side::East => [
+                    at.x - height * 0.5,
+                    at.y - width * 0.5,
+                    at.x + height * 0.5,
+                    at.y + width * 0.5,
+                ],
+            };
+            if pulse > 0.0 {
+                layers.push(ring(vp, s, at, width * 0.6, colour));
+            }
+            layers.push(RBox(
+                rect(vp, s, [0.0; 4], box_rect).background(colour).border(
+                    Dp(3.0 * s),
+                    palette::INK,
+                    Dp(10.0 * s),
+                ),
+            ));
+            if room.open {
+                layers.push(
+                    RBox(
+                        rect(vp, s, [0.0; 4], box_rect)
+                            .align_items(repose_core::prelude::AlignItems::CENTER)
+                            .justify_content(repose_core::JustifyContent::CENTER)
+                            .hit_passthrough(),
+                    )
+                    .child(label(
+                        Modifier::new(),
+                        door.reward.glyph(),
+                        22.0,
+                        palette::INK,
+                        s,
+                    )),
+                );
+            }
+        }
+    }
+}
+
+/// The room name, centred high, fading on its own clock.
+fn banner_view(world: &mut World, vp: [f32; 2], s: f32) -> Option<View> {
+    let room = world.get_resource::<Room>()?;
+    if room.banner_t <= 0.0 {
+        return None;
+    }
+    let alpha = (room.banner_t / crate::sim::rooms::BANNER_TIME).clamp(0.0, 1.0);
+    let size = 40.0 + 22.0 * alpha;
+    Some(
+        RBox(
+            rect(vp, s, [0.0, 0.0, 1.0, 0.0], [0.0, 96.0, vp[0] / s, 150.0])
+                .align_items(repose_core::prelude::AlignItems::CENTER)
+                .justify_content(repose_core::JustifyContent::CENTER)
+                .hit_passthrough(),
+        )
+        .child(label(
+            Modifier::new(),
+            room.kind.name(),
+            size,
+            palette::CREAM,
+            s,
+        )),
+    )
+}
+
+/// A capsule between two points: the streak a friendly round leaves.
+fn capsule(vp: [f32; 2], s: f32, from: Vec2, to: Vec2, width: f32, colour: Color) -> View {
+    let mid = (from + to) * 0.5;
+    let size = to.distance(from).max(width);
+    RBox(
+        rect(
+            vp,
+            s,
+            [0.0; 4],
+            [
+                mid.x - size * 0.5,
+                mid.y - width * 0.5,
+                mid.x + size * 0.5,
+                mid.y + width * 0.5,
+            ],
+        )
+        .background(colour)
+        .clip_rounded(Dp(width * 0.5 * s))
+        .hit_passthrough(),
+    )
+    .child(Spacer())
+}
+
+/// The weapon a dropped gun carries, spelled out so the player can read the
+/// tier and its properties off the floor.
+fn weapon_badge(vp: [f32; 2], s: f32, at: Vec2, name: &str, props: &[Option<Prop>]) -> View {
+    let props: Vec<String> = props
+        .iter()
+        .flatten()
+        .map(|prop| prop.name().to_string())
+        .collect();
+    let text = format!("{} · {}", name, props.join(" "));
+    RBox(
+        rect(
+            vp,
+            s,
+            [0.0; 4],
+            [at.x - 74.0, at.y + 22.0, at.x + 74.0, at.y + 44.0],
+        )
+        .hit_passthrough(),
+    )
+    .child(label(Modifier::new(), &text, 13.0, palette::CREAM, s))
 }
 
 /// One rig surface on the design grid: a square box centred on `pos`, `size`
@@ -248,31 +489,52 @@ fn box_(
     .child(actors_view(host.clone(), ctx.clone()))
 }
 
+/// A disc with the house ink outline: the outline is its own slightly larger
+/// circle behind the fill, which keeps the round edge at any size.
 fn disc(vp: [f32; 2], s: f32, at: Vec2, size: f32, colour: Color) -> View {
     let half = size * 0.5;
-    RBox(
-        rect(
-            vp,
-            s,
-            [0.0; 4],
-            [at.x - half, at.y - half, at.x + half, at.y + half],
+    ZStack(Modifier::new().fill_max_size()).child(vec![
+        RBox(
+            rect(
+                vp,
+                s,
+                [0.0; 4],
+                [
+                    at.x - half - 3.0,
+                    at.y - half - 3.0,
+                    at.x + half + 3.0,
+                    at.y + half + 3.0,
+                ],
+            )
+            .background(palette::INK)
+            .clip_rounded(Dp((half + 3.0) * s))
+            .hit_passthrough(),
         )
-        .background(colour)
-        .border(Dp(3.0 * s), palette::INK, Dp(10.0 * s)),
-    )
-    .child(Spacer())
+        .child(Spacer()),
+        RBox(
+            rect(
+                vp,
+                s,
+                [0.0; 4],
+                [at.x - half, at.y - half, at.x + half, at.y + half],
+            )
+            .background(colour)
+            .clip_rounded(Dp(half * s))
+            .hit_passthrough(),
+        )
+        .child(Spacer()),
+    ])
 }
 
 /// A ring: the outline of a disc, the telegraph an enemy wears before it
-/// commits.
+/// commits and the arc a ward makes around the player.
 fn ring(vp: [f32; 2], s: f32, at: Vec2, radius: f32, colour: Color) -> View {
-    let half = radius;
     RBox(
         rect(
             vp,
             s,
             [0.0; 4],
-            [at.x - half, at.y - half, at.x + half, at.y + half],
+            [at.x - radius, at.y - radius, at.x + radius, at.y + radius],
         )
         .border(Dp(4.0 * s), colour, Dp(100.0 * s)),
     )
@@ -289,6 +551,24 @@ fn enemy_colour(kind: EnemyKind) -> Color {
         EnemyKind::Kiln | EnemyKind::Spire | EnemyKind::King => {
             palette::mix(palette::GOLD, palette::CORAL, 0.5)
         }
+    }
+}
+
+fn tier_colour(tier: Tier) -> Color {
+    match tier {
+        Tier::Common => palette::CYAN,
+        Tier::Rare => palette::PINK,
+        Tier::Epic => palette::GOLD,
+    }
+}
+
+fn reward_colour(reward: Reward) -> Color {
+    match reward {
+        Reward::Cache => palette::GOLD,
+        Reward::Weapon => palette::CYAN,
+        Reward::Buff => palette::GREEN,
+        Reward::Heart => palette::CORAL,
+        Reward::Parts => palette::PINK,
     }
 }
 

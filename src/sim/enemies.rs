@@ -175,6 +175,8 @@ pub struct Enemy {
     /// Movement for this tick, resolved against cover.
     pub vel: Vec2,
     pub hp: f32,
+    /// Health at spawn, so a boss knows when it is half dead.
+    pub hp_max: f32,
     /// Local clock for the behaviour loop.
     pub t: f32,
     pub teleg: f32,
@@ -186,6 +188,12 @@ pub struct Enemy {
     pub next_add: f32,
     /// Loop-mode speed factor, baked in at spawn.
     pub speed_scale: f32,
+    /// Burning and slowed time left, and the burn's damage per second.
+    pub burn_t: f32,
+    pub burn_dps: f32,
+    pub slow_t: f32,
+    /// Impulse carried from the last thing that hit it.
+    pub push: Vec2,
 }
 
 impl Enemy {
@@ -206,6 +214,7 @@ impl Enemy {
             pos,
             vel: Vec2::ZERO,
             hp: spec.hp * scale,
+            hp_max: spec.hp * scale,
             t: 0.0,
             teleg: 0.0,
             hit_flash: 0.0,
@@ -214,6 +223,10 @@ impl Enemy {
             next_shot: 0.0,
             next_add: 0.0,
             speed_scale,
+            burn_t: 0.0,
+            burn_dps: 0.0,
+            slow_t: 0.0,
+            push: Vec2::ZERO,
         }
     }
 }
@@ -245,6 +258,9 @@ pub fn ai(world: &mut World) {
         phase_t: f32,
         next_shot: f32,
         next_add: f32,
+        burn_t: f32,
+        slow_t: f32,
+        push: Vec2,
     }
     let mut steps: Vec<Step> = Vec::new();
     let mut shots: Vec<Bullet> = Vec::new();
@@ -256,7 +272,8 @@ pub fn ai(world: &mut World) {
         let to_player = player - enemy.pos;
         let dist = to_player.length().max(1.0);
         let dir = to_player / dist;
-        let speed = spec.speed * enemy.speed_scale;
+        let slow = if enemy.slow_t > 0.0 { 0.55 } else { 1.0 };
+        let speed = spec.speed * enemy.speed_scale * slow;
         let mut teleg = 0.0f32;
         let mut phase = enemy.phase;
         let mut phase_t = enemy.phase_t + dt;
@@ -305,6 +322,7 @@ pub fn ai(world: &mut World) {
         if phase == 1 {
             vel = Vec2::ZERO;
         }
+        vel += enemy.push;
         let pos = push_out(enemy.pos + vel * dt, spec.radius, &blocks);
         vel = (pos - enemy.pos) / dt.max(1e-4);
         steps.push(Step {
@@ -316,6 +334,9 @@ pub fn ai(world: &mut World) {
             phase_t,
             next_shot,
             next_add,
+            burn_t: (enemy.burn_t - dt).max(0.0),
+            slow_t: (enemy.slow_t - dt).max(0.0),
+            push: enemy.push * (1.0 - 6.0 * dt).max(0.0),
         });
     }
 
@@ -332,6 +353,13 @@ pub fn ai(world: &mut World) {
             e.next_add = step.next_add.max(0.0);
             e.t += dt;
             e.hit_flash = (e.hit_flash - dt).max(0.0);
+            e.burn_t = step.burn_t;
+            e.slow_t = step.slow_t;
+            e.push = step.push;
+            if e.burn_t > 0.0 {
+                e.hp -= e.burn_dps * dt;
+                e.hit_flash = e.hit_flash.max(0.05);
+            }
         }
     }
     for shot in shots {
@@ -396,7 +424,10 @@ fn enemy_bullet(
         return;
     }
 
-    let period = spec.shoot_period;
+    // A boss past half health steps up: the volleys come faster and the adds
+    // come sooner, so the last third of a fight is not the same fight again.
+    let enraged = is_boss(enemy.kind) && enemy.hp < enemy.hp_max * 0.5;
+    let period = spec.shoot_period * if enraged { 0.62 } else { 1.0 };
     if period <= 0.0 {
         return;
     }
@@ -417,6 +448,7 @@ fn enemy_bullet(
     } else {
         spec.shot_spread
     };
+    let extra = if enraged { 2 } else { 0 };
     for i in 0..spread {
         let angle = if spread == 1 {
             0.0
@@ -427,37 +459,39 @@ fn enemy_bullet(
         };
         let (sin, cos) = angle.sin_cos();
         let shot = Vec2::new(dir.x * cos - dir.y * sin, dir.x * sin + dir.y * cos);
-        shots.push(Bullet::new(
-            enemy.pos + shot * spec.radius,
-            shot * spec.shot_speed,
-            2.6,
-            1.0,
-            0,
-            6.0,
-            0.0,
-            false,
-        ));
+        shots.push(
+            Bullet::shot(
+                enemy.pos + shot * spec.radius,
+                shot * spec.shot_speed,
+                2.6,
+                1.0,
+                6.0,
+                false,
+            )
+            .knock(90.0),
+        );
     }
     if is_boss(enemy.kind) {
         // Aimed volleys alongside the ring, and a pair of adds on every other
         // burst, so the arena never clears while the boss lives.
-        for i in 0..5 {
-            let spread = (i as f32 - 2.0) * 0.16;
+        for i in 0..(5 + extra) {
+            let spread = (i as f32 - (4.0 + extra as f32) * 0.5) * 0.16;
             let (sin, cos) = spread.sin_cos();
             let shot = Vec2::new(dir.x * cos - dir.y * sin, dir.x * sin + dir.y * cos);
-            shots.push(Bullet::new(
-                enemy.pos + shot * spec.radius,
-                shot * (spec.shot_speed + 90.0),
-                2.6,
-                1.0,
-                0,
-                6.0,
-                0.0,
-                false,
-            ));
+            shots.push(
+                Bullet::shot(
+                    enemy.pos + shot * spec.radius,
+                    shot * (spec.shot_speed + 90.0),
+                    2.6,
+                    1.0,
+                    6.0,
+                    false,
+                )
+                .knock(90.0),
+            );
         }
         if *next_add <= 0.0 {
-            *next_add = period * 2.0;
+            *next_add = period * (if enraged { 1.4 } else { 2.0 });
             for _ in 0..2 {
                 let jitter = Vec2::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0));
                 let at = (enemy.pos - dir * (spec.radius + 40.0) + jitter * 40.0).clamp(
@@ -514,6 +548,14 @@ pub fn spawner(world: &mut World) {
     arena.spawn_t = 0.0;
 }
 
+/// Keep the HUD's "hostiles left" honest: the roster still to spawn plus
+/// everything alive.
+pub fn count(world: &mut World) {
+    let queued = world.resource::<Arena>().queue.len() as u32;
+    let live = world.query::<&Enemy>().iter(world).count() as u32;
+    world.resource_mut::<RunState>().remaining = queued + live;
+}
+
 /// Death bookkeeping: essence, a pop, the splitter's children, the boss flag.
 pub fn deaths(world: &mut World) {
     let dead: Vec<(Entity, EnemyKind, Vec2)> = world
@@ -522,9 +564,19 @@ pub fn deaths(world: &mut World) {
         .filter(|(_, enemy)| enemy.hp <= 0.0)
         .map(|(entity, enemy)| (entity, enemy.kind, enemy.pos))
         .collect();
+    if dead.is_empty() {
+        return;
+    }
     let loop_ = world.resource::<RunState>().loop_;
     let kills = world.resource::<RunState>().kills as u64;
+    let character = world.resource::<RunState>().character;
     let mut rng = Rng::new(0xD20D5 ^ kills.wrapping_mul(7919));
+    let (essence_mult, kill_energy) = world
+        .query::<&Player>()
+        .iter(world)
+        .next()
+        .map(|player| (super::weapons::essence_mult(player), 0.0))
+        .unwrap_or((1.0, super::heroes::kill_energy(character)));
     for (entity, kind, at) in dead {
         world.entity_mut(entity).despawn();
         let spec = def(kind);
@@ -536,36 +588,41 @@ pub fn deaths(world: &mut World) {
                 SfxCue::Hit
             },
         );
+        let amount = ((spec.essence as f32 * essence_mult).round() as i32).max(1);
         {
             let mut run = world.resource_mut::<RunState>();
-            run.essence += spec.essence;
+            run.essence += amount;
             if is_boss(kind) {
                 run.boss_down = true;
             } else {
                 run.kills += 1;
             }
         }
-        let weapon = if is_boss(kind) || rng.randf() < 0.12 {
+        if kill_energy > 0.0 {
+            let mut q = world.query::<&mut Player>();
+            if let Some(mut player) = q.iter_mut(world).next() {
+                let gun = super::weapons::def(player.weapon);
+                player.energy = (player.energy + kill_energy).min(gun.energy_max);
+            }
+        }
+        let weapon = if is_boss(kind) || rng.randf() < 0.10 {
             let held = world
-                .query::<&super::state::Player>()
+                .query::<&Player>()
                 .iter(world)
                 .next()
                 .map(|p| p.weapon)
                 .unwrap_or(super::weapons::WeaponId::Sparks);
-            let pool = super::weapons::ALL
-                .iter()
-                .copied()
-                .filter(|id| *id != held)
-                .collect::<Vec<_>>();
-            let pick = pool[(rng.randf() * pool.len() as f32) as usize % pool.len()];
-            Some(pick)
+            let (id, tier, props) = super::weapons::roll(&mut rng, held);
+            Some(super::state::EssencePickup::Weapon { id, tier, props })
+        } else if rng.randf() < 0.10 {
+            Some(super::state::EssencePickup::Heart)
         } else {
             None
         };
         world.spawn(super::state::Essence {
             pos: at,
             bob: at.x * 0.01,
-            weapon,
+            pickup: weapon.unwrap_or(super::state::EssencePickup::Essence { amount }),
         });
         if kind == EnemyKind::Bloom {
             for i in 0..2 {
@@ -576,6 +633,6 @@ pub fn deaths(world: &mut World) {
         world
             .resource_mut::<Pops>()
             .list
-            .push((at, POP_LIFE, spec.essence));
+            .push((at, POP_LIFE, amount));
     }
 }

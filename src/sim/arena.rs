@@ -58,7 +58,9 @@ pub fn spawn_edge(rng: &mut Rng) -> Vec2 {
     }
 }
 
-pub fn build(floor: u32, loop_: u32) -> Arena {
+/// The cover for a floor. The roster belongs to the room, which decides what
+/// the cover has to work around.
+pub fn cover(floor: u32, loop_: u32) -> Arena {
     let mut rng =
         Rng::new(0xA3E7 ^ (floor as u64).wrapping_mul(0x9E37_79B9) ^ (loop_ as u64) << 32);
     let mut blocks = Vec::new();
@@ -87,7 +89,7 @@ pub fn build(floor: u32, loop_: u32) -> Arena {
     }
     Arena {
         blocks,
-        queue: roster(floor),
+        queue: Vec::new(),
         // The floor is already live when this is built, so the first spawn is
         // due a beat after the wipe opens: an empty arena reads as a broken
         // game, but so does an instant ambush.
@@ -101,55 +103,6 @@ fn overlaps(a: Block, b: Block, pad: f32) -> bool {
         && a.max.x + pad > b.min.x
         && a.min.y - pad < b.max.y
         && a.max.y + pad > b.min.y
-}
-
-fn roster(floor: u32) -> Vec<EnemyKind> {
-    if let Some(boss) = boss_of(floor) {
-        let adds = match floor {
-            5 => 3,
-            10 => 4,
-            _ => 5,
-        };
-        let mut queue = std::iter::repeat_n(EnemyKind::Wisp, adds).collect::<Vec<_>>();
-        queue.push(boss);
-        return queue;
-    }
-    let quota = (4 + floor * 2) as usize;
-    let pool: Vec<EnemyKind> = match floor {
-        // Floor one is chasers only: a first-time player learns to move and
-        // shoot before anything shoots back from across the room.
-        1 => vec![EnemyKind::Wisp, EnemyKind::Wisp],
-        2 => vec![EnemyKind::Wisp, EnemyKind::Wisp, EnemyKind::Spitter],
-        3 | 4 => vec![EnemyKind::Wisp, EnemyKind::Spitter, EnemyKind::Ram],
-        6..=8 => vec![
-            EnemyKind::Wisp,
-            EnemyKind::Spitter,
-            EnemyKind::Ram,
-            EnemyKind::Bloom,
-        ],
-        9 => vec![
-            EnemyKind::Wisp,
-            EnemyKind::Spitter,
-            EnemyKind::Ram,
-            EnemyKind::Bloom,
-            EnemyKind::Weaver,
-        ],
-        _ => vec![
-            EnemyKind::Wisp,
-            EnemyKind::Spitter,
-            EnemyKind::Ram,
-            EnemyKind::Bloom,
-            EnemyKind::Weaver,
-            EnemyKind::Weaver,
-        ],
-    };
-    let mut rng = Rng::new(0x5057 ^ (floor as u64).wrapping_mul(2654435761));
-    let mut queue = Vec::with_capacity(quota);
-    for _ in 0..quota {
-        let pick = pool[(rng.randf() * pool.len() as f32) as usize % pool.len()];
-        queue.push(pick);
-    }
-    queue
 }
 
 pub fn boss_of(floor: u32) -> Option<EnemyKind> {
