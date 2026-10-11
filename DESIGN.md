@@ -73,24 +73,59 @@ The source game's model, unchanged:
 
 ## Weapons
 
-One table in `sim/weapons.rs`, four numbers each: damage, energy cost, an
-inaccuracy cone, and crit chance. Plus the shapes a gun makes.
+One table in `sim/weapons.rs`, one row per gun. A row is not a match arm, so
+the hundred-and-twenty-first gun is data rather than a new code path. Each row
+carries the numbers a player checks — damage, energy cost, an inaccuracy cone
+in whole degrees, crit chance — plus its **category**, its **rarity**, its
+**element**, and its **attack pattern**.
 
-| Weapon | Behaviour |
-| --- | --- |
-| Sparks (starter) | cheap single shot |
-| Thistle | five-pellet cone |
-| Lance | piercing beam, punches through three |
-| Arc Rod | lightning that chains between bodies |
-| Mortar | lobbed shell with a big splash |
+Fifteen categories (pistol, SMG, shotgun, rifle, sniper, laser, bow, staff,
+launcher, cannon, sword, hammer, spear, claw, throwing) and thirteen patterns
+(single, burst, spray, rail, lob, beam, chain, radial, bounce, homing, return,
+swing, charge). That is the whole behavioural vocabulary; every gun is a row
+that picks one of each. 122 guns, 7 rarities each with its own colour, 4
+elements, and 9 attachments.
 
-Five rarities scale damage and size only, never behaviour. **One attachment per
-weapon**, rolled on drops: damage, cheaper shots, an extra round, a narrower
-cone, faster, crit-pierce, or an elemental stone. A second attachment pops the
-first onto the floor.
+| Gun | Pattern | Note |
+| --- | --- | --- |
+| Magpin (starter) | single | one round, one energy |
+| Thistle | spray | six pellets in a 26° cone |
+| Lance | rail | through three bodies |
+| Arc Rod | chain | three links of lightning |
+| Mortar | lob | shell with a big splash |
+| Kings Bellow | spray | nine pellets, legendary |
+| Anvil | swing | stuns on crit, as all hammers do |
+| Moonblade | return | cuts a circle and comes home |
+| Heavens Arch | charge | draw for 1.6× the damage |
+
+**Four things a critical hit can do, and the rules that pick between them**,
+because getting this wrong makes every elemental gun wrong:
+
+| Rule | Weapons | Behaviour |
+| --- | --- | --- |
+| `Double` | plain solid projectile | 2× damage |
+| `StatusOnly` | elemental, and all hammers | applies the status, damage unchanged |
+| `StatusRandom` | splash | no critical at all; the status rolls per hit |
+| `Never` | continuous beams | nothing |
+
+Splash cannot crit (except melee, which can), hammers always stun rather than
+double, and a beam never crits.
+
+**Seven rarities** scale damage and size only, never behaviour, so a legendary
+Cleaver still plays like a Cleaver. Colour is the flash on pickup: white,
+green, blue, purple, orange, red, magenta. The top two refuse attachments.
+
+**One attachment per weapon**, rolled on drops: damage, cheaper shots, an extra
+round, a narrower cone (with the leftover degrees rolling into crit), faster,
+crit-pierce, or an elemental stone.
 
 **The forge takes a weapon after a number of *picks* set by its rarity**: 2 for
-common, 3 uncommon, 4 rare, 6 very rare, 6 epic. Not a flat count of shots.
+common through 10 for legendary. Not a flat count of shots.
+
+**A melee weapon is the attack button, not a side action.** It swings as far as
+it says, hits everything inside its arc, and clears whatever the enemy fired
+into that arc — which is the entire reason to carry a sword and not just a gun
+with a bigger number. Bare hands still do the short knife swipe.
 
 ## Buffs
 
@@ -221,7 +256,7 @@ Sim (Rust, `src/sim/`):
 1. `state.rs`: player HP/dash/skill, `aim` in `InputState`, stage/floor state,
    kill quota, loop multiplier
 2. `combat.rs`: bullet step, hits, contact damage, knockback, deaths, drops
-3. `weapons.rs`: energy table, fire functions, tiers, drops, forge counts
+3. `weapons.rs`: the weapon table, pattern dispatch, drops, forge counts
 4. `enemies.rs`: five AIs + spawner + caps
 5. `bosses.rs`: three phase-loop bosses
 6. `buffs.rs`: the buff table and application

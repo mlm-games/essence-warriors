@@ -14,7 +14,7 @@ use super::state::{
     Player, Pops, RunState, SfxCue, Shrine, WORLD, queue_sfx,
 };
 use super::status::{self, Status, Statuses};
-use super::weapons;
+use super::weapons::{self, Shot};
 
 pub fn bullets(world: &mut World) {
     if !world.resource::<RunState>().playing() {
@@ -33,11 +33,21 @@ pub fn bullets(world: &mut World) {
         .map(|enemy| enemy.pos)
         .collect();
 
+    let player = world
+        .query::<&Player>()
+        .iter(world)
+        .next()
+        .map(|p| p.pos)
+        .unwrap_or(Vec2::ZERO);
+
     let live: Vec<(Entity, Vec2, Vec2, f32, f32, f32, f32, bool, f32)> = world
         .query::<(Entity, &Bullet)>()
         .iter(world)
         .map(|(entity, bullet)| {
             let mut vel = bullet.vel;
+            if bullet.gravity != 0.0 {
+                vel.y += bullet.gravity * dt;
+            }
             if bullet.homing > 0.0 && !targets.is_empty() {
                 let best = targets
                     .iter()
@@ -50,6 +60,15 @@ pub fn bullets(world: &mut World) {
                 if let Some(target) = best {
                     let want = (target - bullet.pos).normalize_or_zero() * bullet.vel.length();
                     vel = vel.lerp(want, (bullet.homing * dt).clamp(0.0, 1.0));
+                }
+            }
+            // A thrown weapon turns around at the end of its arc and comes
+            // home, where it is caught and gone.
+            if bullet.boomerang {
+                let home = player - bullet.pos;
+                let speed = bullet.vel.length().max(260.0);
+                if bullet.life < 0.55 {
+                    vel = home.normalize_or_zero() * speed;
                 }
             }
             (
@@ -74,7 +93,55 @@ pub fn bullets(world: &mut World) {
                 && next.y > block.min.y
                 && next.y < block.max.y
         });
-        let expiry = life <= 0.0 || wall || cover;
+        // A round with ricochets left turns round instead of ending.
+        let ricochet = (wall || cover)
+            && world
+                .entity(entity)
+                .get::<Bullet>()
+                .map(|b| b.bounces > 0)
+                .unwrap_or(false);
+        if ricochet {
+            let mut reflected = vel;
+            if next.x < r || next.x > WORLD[0] - r {
+                reflected.x = -reflected.x;
+            }
+            if next.y < r || next.y > WORLD[1] - r {
+                reflected.y = -reflected.y;
+            }
+            if cover {
+                let mut hit = Vec2::ZERO;
+                let centre = next;
+                for block in blocks.iter() {
+                    if next.x > block.min.x
+                        && next.x < block.max.x
+                        && next.y > block.min.y
+                        && next.y < block.max.y
+                    {
+                        hit = block.centre();
+                        break;
+                    }
+                }
+                let to = centre - hit;
+                if to.length_squared() > 0.0 {
+                    reflected = reflected - to.normalize() * 2.0 * reflected.dot(to.normalize());
+                }
+            }
+            if let Ok(mut entity_ref) = world.get_entity_mut(entity)
+                && let Some(mut bullet) = entity_ref.get_mut::<Bullet>()
+            {
+                bullet.vel = reflected;
+                bullet.bounces -= 1;
+            }
+            continue;
+        }
+        // A thrown weapon caught on the way home is gone.
+        let caught = world
+            .entity(entity)
+            .get::<Bullet>()
+            .map(|b| b.boomerang && b.life < 0.3)
+            .unwrap_or(false)
+            && (next - player).length() < 34.0;
+        let expiry = life <= 0.0 || wall || cover || caught;
         if expiry {
             if !friendly && aoe > 0.0 {
                 explode(world, next, aoe, dmg, false);
@@ -435,7 +502,7 @@ pub fn in_radius(world: &mut World, at: Vec2, radius: f32) -> Vec<(Entity, Vec2)
 }
 
 /// Lightning that leaps between bodies, chaining and stunning.
-pub fn chain_storm(world: &mut World, from: Vec2, links: u8, dmg: f32, status: Status) {
+pub fn chain_storm(world: &mut World, from: Vec2, links: u8, dmg: f32, status: Option<Status>) {
     let mut targets: Vec<(Vec2, Entity)> = world
         .query::<(Entity, &Enemy)>()
         .iter(world)
@@ -464,7 +531,9 @@ pub fn chain_storm(world: &mut World, from: Vec2, links: u8, dmg: f32, status: S
             e.hit_flash = 0.12;
             e.push = (e.pos - cursor).normalize_or_zero() * 200.0;
         }
-        enemies::apply_status(world, *entity, status);
+        if let Some(status) = status {
+            enemies::apply_status(world, *entity, status);
+        }
         world
             .resource_mut::<Pops>()
             .list
@@ -476,6 +545,93 @@ pub fn chain_storm(world: &mut World, from: Vec2, links: u8, dmg: f32, status: S
 
 /// The knife: standing in something's face with a gun in hand, the attack
 /// button becomes a swipe. It costs nothing, so it is the panic button.
+/// A melee weapon's swing. It reaches as far as the weapon says, hits
+/// everything inside its arc in front of you, and clears whatever the enemy
+/// fired into that arc. That last part is the whole reason to carry a sword:
+/// the source lets a swing destroy incoming rounds, so melee is a defensive
+/// answer and not just a damage number.
+pub fn swing(world: &mut World, pos: Vec2, aim: Vec2, shot: &Shot) {
+    let reach = shot.reach;
+    let arc = match shot.pattern {
+        weapons::Pattern::Swing { arc } => arc,
+        _ => 90.0,
+    };
+    let half = (arc * 0.5) * std::f32::consts::PI / 180.0;
+    let in_arc = |to: Vec2| {
+        let forward = to.dot(aim);
+        forward > 0.0 && to.length_squared() <= (reach + 26.0).powi(2) || to.length() < 30.0
+    };
+    let within =
+        |to: Vec2| to.length() < 30.0 || (aim.angle_to(to).abs() <= half && forward_ok(to, aim));
+
+    let hit: Vec<(Entity, Vec2)> = world
+        .query::<(Entity, &Enemy)>()
+        .iter(world)
+        .filter(|(_, enemy)| {
+            let to = enemy.pos - pos;
+            within(to) && to.length() <= reach + def(enemy.kind).radius
+        })
+        .map(|(entity, enemy)| (entity, enemy.pos))
+        .collect();
+    let crit = world
+        .query::<&Player>()
+        .iter(world)
+        .next()
+        .map(|p| p.crit)
+        .unwrap_or(0.0);
+    for (i, (entity, epos)) in hit.iter().enumerate() {
+        if let Ok(mut entity_ref) = world.get_entity_mut(*entity)
+            && let Some(mut e) = entity_ref.get_mut::<Enemy>()
+        {
+            // A swing with pierce keeps going; without it, one body is enough.
+            if i > shot.pierce as usize {
+                continue;
+            }
+            e.hp -= shot.damage;
+            e.hit_flash = 0.12;
+            e.push = (epos - pos).normalize_or_zero() * shot.knock * 4.0;
+        }
+        if let Some(status) = shot.status {
+            super::enemies::apply_status(world, *entity, status);
+        }
+        world
+            .resource_mut::<Pops>()
+            .list
+            .push((*epos, super::state::POP_LIFE, shot.damage as i32));
+    }
+    let _ = crit;
+    let _ = in_arc;
+
+    // The arc clears enemy fire. This is what a sword is for.
+    let cleared: Vec<(Entity, Vec2)> = world
+        .query::<(Entity, &Bullet)>()
+        .iter(world)
+        .filter(|(_, b)| !b.friendly && within(b.pos - pos) && (b.pos - pos).length() <= reach)
+        .take(24)
+        .map(|(entity, b)| (entity, b.pos))
+        .collect();
+    for (entity, at) in cleared {
+        world.resource_mut::<Pops>().bursts.push((at, 0.16));
+        world.entity_mut(entity).despawn();
+    }
+
+    world
+        .resource_mut::<Pops>()
+        .bursts
+        .push((pos + aim * reach * 0.5, 0.2));
+    world
+        .resource_mut::<Pops>()
+        .swings
+        .push((pos, aim, reach, arc));
+    queue_sfx(world, SfxCue::Hit);
+}
+
+fn forward_ok(to: Vec2, aim: Vec2) -> bool {
+    to.dot(aim) >= 0.0
+}
+
+/// The bare-handed swipe: no weapon in your hand, or a gun you cannot swing.
+/// Shorter, weaker, and it still clears what is in front of you.
 pub fn melee(world: &mut World, pos: Vec2, aim: Vec2) {
     let Some((dmg, reach)) = world
         .query::<&Player>()
@@ -500,6 +656,15 @@ pub fn melee(world: &mut World, pos: Vec2, aim: Vec2) {
             e.push = (epos - pos).normalize_or_zero() * 260.0;
         }
     }
+    let cleared: Vec<Entity> = world
+        .query::<(Entity, &Bullet)>()
+        .iter(world)
+        .filter(|(_, b)| !b.friendly && (b.pos - pos).length() <= reach + 24.0)
+        .map(|(entity, _)| entity)
+        .collect();
+    for entity in cleared {
+        world.entity_mut(entity).despawn();
+    }
     world
         .resource_mut::<Pops>()
         .bursts
@@ -507,7 +672,6 @@ pub fn melee(world: &mut World, pos: Vec2, aim: Vec2) {
     queue_sfx(world, SfxCue::Hit);
 }
 
-/// Whether something is close enough that the knife is the better answer.
 pub fn melee_target_in_reach(world: &mut World, pos: Vec2) -> bool {
     world
         .query::<&Enemy>()
@@ -717,8 +881,28 @@ pub fn player_system(world: &mut World) {
         queue_sfx(world, SfxCue::Dash);
     }
     if input.firing && !frozen {
-        // The attack button becomes a knife when something is in your face.
-        if melee_ready && melee_target_in_reach(world, pos) {
+        let held = world
+            .query::<&Player>()
+            .iter(world)
+            .next()
+            .map(|p| p.weapon().id)
+            .unwrap_or(super::weapons::WeaponId::Magpin);
+        if weapons::is_melee(held) {
+            // A melee weapon is the attack button. It swings, and it clears
+            // whatever is in the arc rather than trading with it.
+            if melee_ready {
+                {
+                    let mut q = world.query::<&mut Player>();
+                    if let Some(mut player) = q.iter_mut(world).next() {
+                        player.melee_cd = weapons::loadout(&player, player.weapon()).period;
+                    }
+                }
+                let mut rng =
+                    super::rng::Rng::new(0x5EED ^ world.resource::<RunState>().kills as u64);
+                weapons::fire(world, pos, input.aim.normalize_or_zero(), &mut rng);
+            }
+        } else if melee_ready && melee_target_in_reach(world, pos) {
+            // The attack button becomes a knife when something is in your face.
             let mut q = world.query::<&mut Player>();
             if let Some(mut player) = q.iter_mut(world).next() {
                 player.melee_cd = super::state::MELEE_COOLDOWN;
@@ -727,6 +911,19 @@ pub fn player_system(world: &mut World) {
         } else if input.aim.length_squared() > 0.04 {
             let mut rng = super::rng::Rng::new(0x5EED ^ world.resource::<RunState>().kills as u64);
             weapons::fire(world, pos, input.aim.normalize_or_zero(), &mut rng);
+        }
+    }
+    // A drawn bow keeps drawing while the button is held.
+    let charging = world
+        .query::<&Player>()
+        .iter(world)
+        .next()
+        .map(|p| matches!(p.weapon().spec().pattern, super::weapons::Pattern::Charge))
+        .unwrap_or(false);
+    if charging {
+        let mut q = world.query::<&mut Player>();
+        if let Some(mut player) = q.iter_mut(world).next() {
+            player.charge_t = (player.charge_t + dt).min(1.2);
         }
     }
     world.resource_mut::<super::state::InputState>().dash = false;

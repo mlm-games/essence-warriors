@@ -21,7 +21,7 @@ use crate::sim::enemies::{Enemy, EnemyKind, def, is_boss};
 use crate::sim::rooms::Room;
 use crate::sim::state::{Bullet, Chest, Drop, PLAYER_R, Pickup, Player, Pops, RunState, Shrine};
 use crate::sim::status::Statuses;
-use crate::sim::weapons::{Prop, Tier};
+use crate::sim::weapons::{Prop, Rarity, def as wdef};
 use crate::ui::palette::{self, CREAM, PINK, label, rect};
 
 const BACKDROP: &str = include_str!("../assets/rigs/backdrop.ren");
@@ -189,6 +189,7 @@ impl Rigs {
             self.target_layer(world, vp, s, &mut layers);
             self.boss_layer(world, vp, s, &mut layers);
             self.telegraph_layer(world, vp, s, &mut layers);
+            self.flash_layers(world, vp, s, &mut layers);
         }
         if let Some(banner) = banner_view(world, vp, s) {
             layers.push(banner);
@@ -385,16 +386,37 @@ impl Rigs {
 
     fn bullet_layers(&self, world: &mut World, vp: [f32; 2], s: f32, layers: &mut Vec<View>) {
         let mut q = world.query::<&Bullet>();
-        let seen: Vec<(Vec2, Vec2, f32, bool)> = q
+        let seen: Vec<(
+            Vec2,
+            Vec2,
+            f32,
+            bool,
+            Option<crate::sim::weapons::Element>,
+            bool,
+        )> = q
             .iter(world)
-            .map(|b| (b.pos, b.vel, b.r, b.friendly))
+            .map(|b| (b.pos, b.vel, b.r, b.friendly, b.element, b.gravity != 0.0))
             .collect();
-        for (pos, vel, r, friendly) in seen {
-            let colour = if friendly {
-                palette::GOLD
-            } else {
+        for (pos, vel, r, friendly, element, lob) in seen {
+            let colour = if !friendly {
                 palette::CORAL
+            } else {
+                match element {
+                    Some(crate::sim::weapons::Element::Fire) => palette::CORAL,
+                    Some(crate::sim::weapons::Element::Ice) => palette::CYAN,
+                    Some(crate::sim::weapons::Element::Poison) => palette::GREEN,
+                    Some(crate::sim::weapons::Element::Shock) => {
+                        palette::mix(palette::CYAN, palette::CREAM, 0.4)
+                    }
+                    None => palette::GOLD,
+                }
             };
+            // A lobbed shell leaves a shadow where it will land, so the splash
+            // is something you can step away from rather than a surprise.
+            if lob {
+                let ground = Vec2::new(pos.x, crate::sim::state::WORLD[1] - 12.0);
+                layers.push(disc(vp, s, ground, r * 2.4, palette::INK));
+            }
             if friendly && vel.length_squared() > 1.0 {
                 let dir = vel.normalize();
                 let tail = pos - dir * r * 3.2;
@@ -402,6 +424,26 @@ impl Rigs {
             } else {
                 layers.push(disc(vp, s, pos, (r * 2.0).max(9.0), colour));
             }
+        }
+    }
+
+    /// The effects a fight leaves for a frame: a hitscan beam, and the arc of a
+    /// melee swing. Both are why a staff and a sword read differently from a
+    /// gun, so neither can be a bullet-shaped dot.
+    fn flash_layers(&self, world: &mut World, vp: [f32; 2], s: f32, layers: &mut Vec<View>) {
+        for (from, to) in world.resource::<Pops>().beams.clone() {
+            layers.push(capsule(
+                vp,
+                s,
+                from,
+                to,
+                3.0,
+                palette::mix(palette::CYAN, palette::CREAM, 0.3),
+            ));
+        }
+        for (from, aim, reach, _arc) in world.resource::<Pops>().swings.clone() {
+            let mid = from + aim * reach * 0.5;
+            layers.push(ring(vp, s, mid, reach * 0.75, palette::CREAM));
         }
     }
 
@@ -505,9 +547,9 @@ impl Rigs {
                     layers.push(disc(vp, s, *pos, 26.0, palette::GREEN));
                 }
                 Pickup::Weapon(slot) => {
-                    layers.push(ring(vp, s, *pos, 32.0, tier_colour(slot.tier)));
-                    layers.push(disc(vp, s, *pos, 20.0, tier_colour(slot.tier)));
-                    layers.push(weapon_badge(vp, s, *pos, slot.id.name(), slot.prop));
+                    layers.push(ring(vp, s, *pos, 32.0, tier_colour(slot.rarity())));
+                    layers.push(disc(vp, s, *pos, 20.0, tier_colour(slot.rarity())));
+                    layers.push(weapon_badge(vp, s, *pos, wdef(slot.id).name, slot.prop));
                 }
             }
         }
@@ -767,13 +809,15 @@ fn ring(vp: [f32; 2], s: f32, at: Vec2, radius: f32, colour: Color) -> View {
     .child(Spacer())
 }
 
-fn tier_colour(tier: Tier) -> Color {
+fn tier_colour(tier: Rarity) -> Color {
     match tier {
-        Tier::Common => palette::CREAM,
-        Tier::Uncommon => palette::GREEN,
-        Tier::Rare => palette::CYAN,
-        Tier::VeryRare => palette::PINK,
-        Tier::Epic => palette::GOLD,
+        Rarity::Common => palette::CREAM,
+        Rarity::Uncommon => palette::GREEN,
+        Rarity::Rare => palette::CYAN,
+        Rarity::VeryRare => palette::PINK,
+        Rarity::Epic => palette::GOLD,
+        Rarity::Legendary => palette::CORAL,
+        Rarity::Mythical => palette::PINK,
     }
 }
 

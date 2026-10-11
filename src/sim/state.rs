@@ -13,7 +13,7 @@ use super::platform::Platform;
 use super::rooms::{self, RoomKind};
 use super::save::SaveGame;
 use super::status::Statuses;
-use super::weapons::{Prop, Tier, WeaponId};
+use super::weapons::{Prop, WeaponId};
 
 /// The fixed design view, in design units.
 pub const WORLD: [f32; 2] = [960.0, 540.0];
@@ -102,7 +102,7 @@ pub struct RunState {
     /// The warrior this run was started with.
     pub character: CharacterId,
     /// Shots pulled per weapon this run, folded into the forge at the end.
-    pub used: [u32; 5],
+    pub used: [u32; super::weapons::COUNT],
     /// The three buffs on offer while `Phase::Choosing`.
     pub offer: [Option<BuffId>; BUFF_CHOICES],
     /// How many buff rooms this run has already paid out.
@@ -131,7 +131,7 @@ impl Default for RunState {
             break_t: 0.0,
             record: false,
             character: CharacterId::Volt,
-            used: [0; 5],
+            used: [0; super::weapons::COUNT],
             offer: [None; BUFF_CHOICES],
             buffs_taken: 0,
         }
@@ -157,22 +157,17 @@ impl RunState {
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct WeaponSlot {
     pub id: WeaponId,
-    pub tier: Tier,
     /// The one attachment a weapon can carry.
     pub prop: Option<Prop>,
 }
 
 impl WeaponSlot {
     pub const fn new(id: WeaponId) -> Self {
-        Self {
-            id,
-            tier: Tier::Common,
-            prop: None,
-        }
+        Self { id, prop: None }
     }
 
     pub fn same(&self, other: &Self) -> bool {
-        self.id == other.id && self.tier == other.tier && self.prop == other.prop
+        self.id == other.id && self.prop == other.prop
     }
 }
 
@@ -212,6 +207,10 @@ pub struct Player {
     pub overdrive_t: f32,
     /// The seven buff slots, the build the HUD reads.
     pub buffs: [Option<BuffId>; BUFF_SLOTS],
+    /// Rounds left in a burst weapon, each one a heartbeat behind the last.
+    pub burst: u8,
+    /// How long a bow has been drawn, and the burst it still owes.
+    pub charge_t: f32,
 }
 
 impl Player {
@@ -231,7 +230,7 @@ impl Player {
             dash_dir: Vec2::ZERO,
             weapons: [
                 WeaponSlot::new(def.weapon),
-                WeaponSlot::new(WeaponId::Sparks),
+                WeaponSlot::new(WeaponId::Magpin),
             ],
             active: 0,
             energy: def.energy as f32,
@@ -244,6 +243,8 @@ impl Player {
             skill2_cd: 0.0,
             overdrive_t: 0.0,
             buffs: [None; BUFF_SLOTS],
+            burst: 0,
+            charge_t: 0.0,
         }
     }
 
@@ -299,6 +300,14 @@ pub struct Bullet {
     pub knock: f32,
     /// Homing rounds steer toward the nearest body.
     pub homing: f32,
+    /// Downward pull, for lobbed shells.
+    pub gravity: f32,
+    /// Wall and body ricochets left.
+    pub bounces: u8,
+    /// A thrown weapon that turns around and comes home.
+    pub boomerang: bool,
+    /// The element carried, so the art can be tinted by it.
+    pub element: Option<super::weapons::Element>,
 }
 
 impl Bullet {
@@ -320,6 +329,10 @@ impl Bullet {
             status: None,
             knock: 0.0,
             homing: 0.0,
+            gravity: 0.0,
+            bounces: 0,
+            boomerang: false,
+            element: None,
         }
     }
 
@@ -333,9 +346,29 @@ impl Bullet {
         self
     }
 
-    pub fn element(mut self, burn: f32, slow: f32) -> Self {
+    pub fn burn_slow(mut self, burn: f32, slow: f32) -> Self {
         self.burn = burn;
         self.slow = slow;
+        self
+    }
+
+    pub fn element_opt(mut self, element: Option<super::weapons::Element>) -> Self {
+        self.element = element;
+        self
+    }
+
+    pub fn gravity(mut self, gravity: f32) -> Self {
+        self.gravity = gravity;
+        self
+    }
+
+    pub fn bounces(mut self, hops: u8) -> Self {
+        self.bounces = hops;
+        self
+    }
+
+    pub fn boomerang(mut self) -> Self {
+        self.boomerang = true;
         self
     }
 
@@ -559,6 +592,10 @@ pub struct Pops {
     /// Position, life left, essence gained.
     pub list: Vec<(Vec2, f32, i32)>,
     pub bursts: Vec<(Vec2, f32)>,
+    /// Start and end of a hitscan beam drawn for a single frame.
+    pub beams: Vec<(Vec2, Vec2)>,
+    /// Origin, aim, reach and arc width of a melee swing, drawn for a beat.
+    pub swings: Vec<(Vec2, Vec2, f32, f32)>,
 }
 
 #[derive(Resource, Clone, Debug, Default)]
@@ -626,7 +663,7 @@ pub fn start_run(world: &mut World) {
         run.revives_left = MAX_REVIVES;
         run.revive_pending = false;
         run.character = character;
-        run.used = [0; 5];
+        run.used = [0; super::weapons::COUNT];
         run.buffs_taken = 0;
     }
     build_room(world, 1);
@@ -926,6 +963,8 @@ pub fn clear_entities(world: &mut World) {
 fn clear_juice(world: &mut World) {
     world.resource_mut::<Pops>().list.clear();
     world.resource_mut::<Pops>().bursts.clear();
+    world.resource_mut::<Pops>().beams.clear();
+    world.resource_mut::<Pops>().swings.clear();
     world.resource_mut::<SfxQueue>().events.clear();
     let mut input = world.resource_mut::<InputState>();
     input.dir = Vec2::ZERO;
@@ -953,6 +992,11 @@ pub fn pop_system(world: &mut World) {
         burst.1 -= dt;
     }
     pops.bursts.retain(|burst| burst.1 > 0.0);
+    pops.beams.clear();
+    for swing in pops.swings.iter_mut() {
+        swing.2 = (swing.2 - dt * 240.0).max(0.0);
+    }
+    pops.swings.retain(|swing| swing.2 > 0.0);
 }
 
 /// The break watchdog and the ad verdict. Wall time, so an ad that never

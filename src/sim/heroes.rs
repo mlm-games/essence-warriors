@@ -117,7 +117,7 @@ pub const DEFS: [CharacterDef; 6] = [
         energy: 180,
         crit: 5,
         melee: 4,
-        weapon: WeaponId::Sparks,
+        weapon: WeaponId::Magpin,
         skill: Skill::Aegis,
         skill_cd: 12.0,
         skill2: Skill::TwinShot,
@@ -134,7 +134,7 @@ pub const DEFS: [CharacterDef; 6] = [
         energy: 180,
         crit: 10,
         melee: 5,
-        weapon: WeaponId::Sparks,
+        weapon: WeaponId::Magpin,
         skill: Skill::Dodge,
         skill_cd: 2.5,
         skill2: Skill::Blink,
@@ -151,7 +151,7 @@ pub const DEFS: [CharacterDef; 6] = [
         energy: 240,
         crit: 0,
         melee: 3,
-        weapon: WeaponId::Sparks,
+        weapon: WeaponId::Magpin,
         skill: Skill::Immolate,
         skill_cd: 6.0,
         skill2: Skill::Mend,
@@ -202,7 +202,7 @@ pub const DEFS: [CharacterDef; 6] = [
         energy: 120,
         crit: 10,
         melee: 5,
-        weapon: WeaponId::Sparks,
+        weapon: WeaponId::Magpin,
         skill: Skill::Bloodlust,
         skill_cd: 12.0,
         skill2: Skill::Mend,
@@ -382,7 +382,7 @@ fn cast(world: &mut World, skill: Skill, pos: Vec2, facing: Vec2) {
             super::combat::shockwave(world, pos, 60.0, 16.0, 420.0);
         }
         Skill::Storm => {
-            super::combat::chain_storm(world, pos, 4, 14.0, Status::Stun);
+            super::combat::chain_storm(world, pos, 4, 14.0, Some(Status::Stun));
         }
         Skill::Bastion => {
             with_player(world, |p| p.armor = p.max_armor);

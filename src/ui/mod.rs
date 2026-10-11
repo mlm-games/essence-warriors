@@ -285,11 +285,11 @@ pub fn sync_shared_ui(world: &mut World, ui: &mut SharedUi) {
         ui.energy = player.energy / player.energy_max().max(1.0);
         ui.energy_max = player.energy_max();
         ui.crit = player.crit;
-        ui.weapon = slot.id.name().to_string();
-        ui.weapon_tier = slot.tier.name();
+        ui.weapon = crate::sim::weapons::def(slot.id).name.to_string();
+        ui.weapon_tier = slot.rarity().name();
         ui.weapon_props = slot.prop.iter().map(|prop| prop.name()).collect();
         let off = player.weapons[player.other()];
-        ui.offhand = off.id.name().to_string();
+        ui.offhand = crate::sim::weapons::def(off.id).name.to_string();
         ui.buffs = player
             .buffs
             .iter()
@@ -374,12 +374,12 @@ pub fn sync_shared_ui(world: &mut World, ui: &mut SharedUi) {
         let arms: Vec<ArmCard> = weapons::ALL
             .iter()
             .map(|id| ArmCard {
-                name: id.name(),
-                blurb: id.blurb(),
+                name: crate::sim::weapons::def(*id).name,
+                blurb: crate::sim::weapons::def(*id).blurb,
                 price: progression::weapon_price(*id),
                 owned: progression::owns_weapon(&save.data, *id),
                 picks: progression::forge_progress(&save.data, *id),
-                needed: weapons::TIERS[2].forge_picks(),
+                needed: weapons::RARITIES[2].forge_picks(),
             })
             .collect();
         (save.data.essence, chars, arms)

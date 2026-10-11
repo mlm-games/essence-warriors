@@ -25,6 +25,7 @@ pub fn build_schedule() -> Schedule {
             heroes::use_skill2,
             combat::player_system,
             weapons::energy_system,
+            weapons::burst_system,
             enemies::spawner,
             enemies::ai,
             combat::bullets,

@@ -252,7 +252,7 @@ pub fn open_chest(world: &mut World, at: Vec2, rng: &mut Rng) {
             .iter(world)
             .next()
             .map(|p| p.weapon().id)
-            .unwrap_or(WeaponId::Sparks);
+            .unwrap_or(WeaponId::Magpin);
         spawn(world, at, Pickup::Weapon(weapons::roll(rng, held)));
     } else {
         let coins = 2 + (rng.randf() * 3.0) as i32;

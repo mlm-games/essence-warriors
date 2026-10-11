@@ -24,6 +24,12 @@ pub struct Block {
     pub max: Vec2,
 }
 
+impl Block {
+    pub fn centre(&self) -> Vec2 {
+        (self.min + self.max) * 0.5
+    }
+}
+
 /// Seconds between spawns, so a floor never dumps its roster at once. The
 /// first floors breathe: the opening floor is a lesson, not a swarm.
 pub fn spawn_period(floor: u32) -> f32 {

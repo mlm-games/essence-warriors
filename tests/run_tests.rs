@@ -11,8 +11,8 @@ use essence_warriors::sim::enemies::{Enemy, EnemyKind};
 use essence_warriors::sim::heroes::CharacterId;
 use essence_warriors::sim::rooms::Room;
 use essence_warriors::sim::state::{
-    InputState, Intents, PendingAction, Phase, Player, Pops, RunState, SfxQueue, Transition,
-    apply_intents, begin, break_system, transition_system,
+    Bullet, InputState, Intents, PendingAction, Phase, Player, Pops, RunState, SfxQueue,
+    Transition, WeaponSlot, apply_intents, begin, break_system, transition_system,
 };
 use essence_warriors::sim::status::{Status, Statuses};
 use essence_warriors::sim::{build_schedule, platform, save::SaveGame, weapons};
@@ -322,7 +322,7 @@ fn essence_banks_on_the_save_when_the_run_ends() {
 #[test]
 fn the_forge_takes_a_weapon_after_enough_picks() {
     let mut world = world();
-    let rarity = weapons::Tier::Common;
+    let rarity = weapons::def(weapons::WeaponId::Thistle).rarity;
     let needed = rarity.forge_picks();
     {
         let mut save = world.resource_mut::<SaveGame>();
@@ -489,6 +489,159 @@ fn a_clear_menu_never_touches_a_running_run() {
 /// it shoots along, and the sim has to be able to say which body the auto-aim
 /// is holding. Neither is decoration; without them the readability contract is
 /// a promise in a file.
+/// The four stat columns a weapon publishes, and the two families the game
+/// is mostly built from: splash guns that cannot crit, and elemental guns that
+/// trade the double for the status.
+#[test]
+fn every_weapon_publishes_the_stats_a_player_checks() {
+    for id in essence_warriors::sim::weapons::ALL {
+        let spec = essence_warriors::sim::weapons::def(id);
+        assert!(spec.damage > 0.0, "{:?} has no damage", id);
+        assert!(spec.energy >= 0.0, "{:?} charges negative energy", id);
+        assert!(spec.rps > 0.0, "{:?} never fires", id);
+        assert!(
+            spec.crit >= 0.0 && spec.crit <= 1.0,
+            "{:?} crit out of range",
+            id
+        );
+        assert!(
+            spec.inaccuracy >= 0.0 && spec.inaccuracy <= 60.0,
+            "{:?} cone too wide",
+            id
+        );
+        assert!(
+            spec.category.melee()
+                == matches!(
+                    spec.pattern,
+                    essence_warriors::sim::weapons::Pattern::Swing { .. }
+                ),
+            "{:?} is a melee category that does not swing",
+            id
+        );
+    }
+}
+
+#[test]
+fn an_elemental_gun_trades_its_double_for_the_status() {
+    use essence_warriors::sim::weapons::*;
+    // A plain solid projectile doubles on crit.
+    let plain = def(WeaponId::Magpin);
+    assert_eq!(crit_rule(plain), Crit::Double);
+    // An elemental one applies the status instead, at the same damage.
+    let ember = def(WeaponId::Tinderpin);
+    assert_eq!(crit_rule(ember), Crit::StatusOnly);
+    assert_eq!(ember.element, Some(Element::Fire));
+    assert_eq!(
+        Crit::StatusOnly.multiplier(),
+        1.0,
+        "no double for an elemental"
+    );
+    // Splash cannot crit, but still rolls its status.
+    let splash = def(WeaponId::Mortar);
+    assert_eq!(crit_rule(splash), Crit::StatusRandom);
+    // A hammer stuns without doubling, element or not.
+    let hammer = def(WeaponId::Tap);
+    assert_eq!(crit_status(hammer), Some(Status::Stun));
+    assert_eq!(crit_rule(hammer), Crit::StatusOnly);
+    // A beam never crits.
+    assert_eq!(crit_rule(def(WeaponId::Wisp)), Crit::Never);
+}
+
+#[test]
+fn a_sword_clears_the_bullets_in_its_arc() {
+    let mut world = world();
+    start(&mut world);
+    let at = Vec2::new(500.0, 300.0);
+    // Empty the floor of whatever the room already threw at us.
+    let stale: Vec<Entity> = world
+        .query_filtered::<Entity, With<Bullet>>()
+        .iter(&world)
+        .collect();
+    for entity in stale {
+        world.entity_mut(entity).despawn();
+    }
+    // A sword in hand, and three hostile rounds in front of the player.
+    weapons::grant(&mut world, WeaponSlot::new(weapons::WeaponId::Cleaver));
+    for offset in [-14.0, 0.0, 14.0] {
+        world.spawn(Bullet::shot(
+            at + Vec2::new(30.0, offset),
+            Vec2::new(-300.0, 0.0),
+            2.0,
+            4.0,
+            6.0,
+            false,
+        ));
+    }
+    // One behind the player, out of the arc entirely.
+    world.spawn(Bullet::shot(
+        at + Vec2::new(140.0, 0.0),
+        Vec2::new(-300.0, 0.0),
+        2.0,
+        4.0,
+        6.0,
+        false,
+    ));
+    let mut rng = essence_warriors::sim::rng::Rng::new(7);
+    let fired = weapons::fire(&mut world, at, Vec2::new(1.0, 0.0), &mut rng);
+    assert!(fired, "a sword in hand swings");
+    let remaining: Vec<Vec2> = world
+        .query::<&Bullet>()
+        .iter(&world)
+        .filter(|b| !b.friendly)
+        .map(|b| b.pos - at)
+        .collect();
+    assert_eq!(
+        remaining.len(),
+        1,
+        "only the one behind survives, got {remaining:?}"
+    );
+}
+
+/// A playable room: aim at what is nearest, hold the button, and let the table
+/// hand out guns. This is the smoke test for the whole weapon rewrite, because
+/// a broken table or a broken fire path shows up here as a room nobody clears.
+#[test]
+fn a_room_plays_end_to_end_with_weapons_from_the_table() {
+    let mut world = world();
+    start(&mut world);
+    let mut schedule = build_schedule();
+    let mut held = Vec::new();
+    for _ in 0..60 * 20 {
+        let me = player(&mut world).pos;
+        let enemies: Vec<Vec2> = world
+            .query::<&Enemy>()
+            .iter(&world)
+            .map(|e| e.pos)
+            .collect();
+        let nearest = enemies
+            .iter()
+            .map(|e| (e.distance(me), *e))
+            .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        let aim = nearest
+            .map(|(_, e)| (e - me).normalize_or_zero())
+            .unwrap_or(Vec2::new(1.0, 0.0));
+        {
+            let mut input = world.resource_mut::<InputState>();
+            input.aim = aim;
+            input.firing = nearest.is_some();
+        }
+        held.push(player(&mut world).weapon().id);
+        run(&mut world, &mut schedule, 1.0 / 60.0);
+        if world.resource::<Room>().open {
+            break;
+        }
+    }
+    assert!(
+        world.resource::<Room>().open,
+        "a player who aims never cleared a room"
+    );
+    // Every gun that rolled out of the table has to be a real row of it.
+    for id in held.iter() {
+        let spec = weapons::def(*id);
+        assert!(spec.damage > 0.0, "{:?} is an empty row", id);
+    }
+}
+
 #[test]
 fn a_telegraphing_archer_draws_a_line_to_the_player() {
     let mut world = world();

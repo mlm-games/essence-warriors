@@ -288,6 +288,35 @@ pub fn element(player: &Player) -> Option<super::status::Status> {
 }
 
 /// The energy trickle, the one rule the game otherwise never breaks.
+/// Tighter cone. The source gives the Accuracy buff a floor of zero inaccuracy,
+/// and the leftover degrees roll into crit, so the two are paid for with each
+/// other rather than both being free.
+pub fn spread_bonus(player: &Player) -> f32 {
+    const ACCURACY: f32 = 10.0;
+    if player.buffs.iter().flatten().any(|b| *b == BuffId::Keen) {
+        return ACCURACY * buff_scale(player);
+    }
+    0.0
+}
+
+/// Longer arms. Melee range scales with it, which is the only reason a spear
+/// ever beats a fist.
+pub fn reach_mult(player: &Player) -> f32 {
+    if player.buffs.iter().flatten().any(|b| *b == BuffId::Drill) {
+        1.5
+    } else {
+        1.0
+    }
+}
+
+fn buff_scale(player: &Player) -> f32 {
+    if player.buffs.iter().flatten().count() > 3 {
+        1.25
+    } else {
+        1.0
+    }
+}
+
 pub fn energy_regen(player: &Player, dt: f32) -> f32 {
     if player.has(BuffId::Ember) {
         6.0 * dt

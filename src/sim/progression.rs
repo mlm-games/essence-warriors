@@ -7,18 +7,25 @@ use bevy_ecs::prelude::*;
 use super::heroes::{self, CharacterId};
 use super::save::{SaveData, SaveGame};
 use super::state::{Intents, RunState, SfxCue, queue_sfx};
-use super::weapons::{self, Tier, WeaponId};
+use super::weapons::{self, Rarity, WeaponId};
 
-/// Essence prices for the armory, by weapon table index.
-pub const WEAPON_PRICES: [i64; 5] = [0, 2_000, 3_500, 5_000, 8_000];
-
+/// Essence price of a gun: rarity is the whole curve. A common costs nothing,
+/// a mythical costs everything, and the three middle tiers walk between them.
 pub fn weapon_price(id: WeaponId) -> i64 {
-    WEAPON_PRICES[id as usize]
+    match weapons::def(id).rarity {
+        Rarity::Common => 0,
+        Rarity::Uncommon => 1_500,
+        Rarity::Rare => 3_500,
+        Rarity::VeryRare => 6_000,
+        Rarity::Epic => 10_000,
+        Rarity::Legendary => 18_000,
+        Rarity::Mythical => 30_000,
+    }
 }
 
 /// The starter is always carried; everything else is bought or forged.
 pub fn owns_weapon(data: &SaveData, id: WeaponId) -> bool {
-    id == WeaponId::Sparks || data.weapons.contains(&id)
+    matches!(id, super::weapons::WeaponId::Magpin) || data.weapons.contains(&id)
 }
 
 /// The warrior a run starts with: the saved pick when it is still owned, the
@@ -39,7 +46,7 @@ pub fn bank(
     floor: u32,
     loop_: u32,
     character: CharacterId,
-    used: &[u32; 5],
+    used: &[u32; super::weapons::COUNT],
 ) {
     save.essence += gained.max(0);
     save.total_runs += 1;
@@ -59,7 +66,7 @@ pub fn bank(
         if shots == 0 {
             continue;
         }
-        let key = id.name().to_lowercase();
+        let key = super::weapons::def(id).name.to_lowercase();
         let total = save.uses.get(&key).copied().unwrap_or(0) + shots;
         save.uses.insert(key, total);
     }
@@ -68,11 +75,11 @@ pub fn bank(
 /// The forge. A weapon has to be *picked up* a number of times set by its
 /// rarity, not fired a flat number of times: two for a common, six for a very
 /// rare. The counter is on picks, so it only moves when a new gun arrives.
-pub fn record_pick(save: &mut SaveData, id: WeaponId, tier: Tier) {
-    let key = id.name().to_lowercase();
+pub fn record_pick(save: &mut SaveData, id: WeaponId, rarity: Rarity) {
+    let key = super::weapons::def(id).name.to_lowercase();
     let picks = save.picks.get(&key).copied().unwrap_or(0) + 1;
     save.picks.insert(key, picks);
-    if picks >= tier.forge_picks() && !owns_weapon(save, id) {
+    if picks >= rarity.forge_picks() && !owns_weapon(save, id) {
         save.weapons.push(id);
     }
 }
@@ -80,7 +87,7 @@ pub fn record_pick(save: &mut SaveData, id: WeaponId, tier: Tier) {
 /// How far a weapon is through the forge, by table index.
 pub fn forge_progress(data: &SaveData, id: WeaponId) -> u32 {
     data.picks
-        .get(&id.name().to_lowercase())
+        .get(&super::weapons::def(id).name.to_lowercase())
         .copied()
         .unwrap_or(0)
 }
