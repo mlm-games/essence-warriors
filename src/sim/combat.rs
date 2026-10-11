@@ -757,6 +757,21 @@ pub fn auto_aim(world: &mut World, from: Vec2, hint: Vec2) -> Vec2 {
     best.map(|(_, dir)| dir).unwrap_or(hint)
 }
 
+/// The lines a telegraphing archer is drawing, from its bow to the player. The
+/// archer is the enemy whose warning has to be a line, not a ring, because the
+/// thing you are dodging is the shot that comes down that line.
+pub fn telegraph_lines(world: &mut World) -> Vec<(Vec2, Vec2)> {
+    let Some(player) = world.query::<&Player>().iter(world).next().map(|p| p.pos) else {
+        return Vec::new();
+    };
+    world
+        .query::<&Enemy>()
+        .iter(world)
+        .filter(|enemy| enemy.kind == EnemyKind::EliteArcher && enemy.teleg > 0.0)
+        .map(|enemy| (enemy.pos, player))
+        .collect()
+}
+
 /// The body auto-aim would pick, so the view can ring it.
 pub fn auto_aim_target(world: &mut World, from: Vec2, hint: Vec2) -> Option<Vec2> {
     let mut best: Option<(f32, Vec2)> = None;

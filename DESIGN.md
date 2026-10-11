@@ -8,6 +8,12 @@ Pillar: **read the room in one glance, move or die.** Every fight must be
 legible from a phone in landscape: silhouette, telegraph, then consequence.
 Everything below serves that or gets cut.
 
+The read is not decoration, so it has surface: the auto-aimed body is ringed at
+its feet, a winding-up archer draws a line to the player, a telegraphing body
+wears an expanding ring, a boss carries a bar across the top, and whatever is
+on the player (burning, frozen, poisoned, stunned, shocked) is named on the
+HUD. If the player cannot see the threat, the mechanic is not finished.
+
 Non-goals: story, inventory management, multiplayer, any screen that scrolls on
 a phone. We take Soul Knight's *systems* (energy weapons, auto-aim, character
 skills, forge unlocks, buffs, loop-after-win) and none of its assets, look, or

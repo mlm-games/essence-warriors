@@ -485,6 +485,35 @@ fn a_clear_menu_never_touches_a_running_run() {
 /// the nearest body, walk away from whatever is closest. This is the balance
 /// yardstick. If a bot that plays correctly dies in the first room, the room is
 /// wrong, not the bot.
+/// The feedback that makes the read the point: the archer has to show the line
+/// it shoots along, and the sim has to be able to say which body the auto-aim
+/// is holding. Neither is decoration; without them the readability contract is
+/// a promise in a file.
+#[test]
+fn a_telegraphing_archer_draws_a_line_to_the_player() {
+    let mut world = world();
+    start(&mut world);
+    let target = player(&mut world).pos;
+    let archer = Enemy::spawn(EnemyKind::EliteArcher, Vec2::new(400.0, 200.0), 0);
+    let entity = essence_warriors::sim::enemies::spawn_enemy(&mut world, archer);
+    assert!(
+        essence_warriors::sim::combat::telegraph_lines(&mut world).is_empty(),
+        "a calm archer draws nothing"
+    );
+    if let Ok(mut entity_ref) = world.get_entity_mut(entity)
+        && let Some(mut enemy) = entity_ref.get_mut::<Enemy>()
+    {
+        enemy.teleg = 0.35;
+    }
+    let lines = essence_warriors::sim::combat::telegraph_lines(&mut world);
+    assert_eq!(lines.len(), 1, "a winding-up archer draws one line");
+    assert_eq!(lines[0].1, target, "and the line points at the player");
+
+    // And the auto-aim has a body to name, or the ring lies.
+    let aim = essence_warriors::sim::combat::auto_aim_target(&mut world, target, Vec2::ZERO);
+    assert!(aim.is_some(), "with a body in the room, auto-aim picks one");
+}
+
 #[test]
 fn a_competent_player_clears_the_first_room() {
     let mut world = world();

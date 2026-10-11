@@ -17,7 +17,7 @@ use repose_core::{Dp, RenderContext};
 use repose_ui::{Box as RBox, Spacer, ViewExt as _, ZStack};
 
 use crate::sim::arena::Arena;
-use crate::sim::enemies::{Enemy, EnemyKind, def};
+use crate::sim::enemies::{Enemy, EnemyKind, def, is_boss};
 use crate::sim::rooms::Room;
 use crate::sim::state::{Bullet, Chest, Drop, PLAYER_R, Pickup, Player, Pops, RunState, Shrine};
 use crate::sim::status::Statuses;
@@ -184,11 +184,97 @@ impl Rigs {
             self.essence_layers(world, ctx, vp, s, &mut layers);
             self.burst_layers(world, ctx, vp, s, &mut layers);
         }
-        self.player_layer(world, ctx, vp, s, &mut layers);
+        if world.resource::<RunState>().playing() {
+            self.player_layer(world, ctx, vp, s, &mut layers);
+            self.target_layer(world, vp, s, &mut layers);
+            self.boss_layer(world, vp, s, &mut layers);
+            self.telegraph_layer(world, vp, s, &mut layers);
+        }
         if let Some(banner) = banner_view(world, vp, s) {
             layers.push(banner);
         }
         ZStack(Modifier::new().fill_max_size()).child(layers)
+    }
+
+    /// The archer's aim line: a thin red streak from bow to body, exactly as
+    /// wide as the shot that follows, so the dodge is legible rather than
+    /// guessed.
+    fn telegraph_layer(&self, world: &mut World, vp: [f32; 2], s: f32, layers: &mut Vec<View>) {
+        for (from, to) in crate::sim::combat::telegraph_lines(world) {
+            layers.push(capsule(vp, s, from, to, 3.0, palette::CORAL));
+        }
+    }
+
+    /// The body auto-aim has picked, ringed at its feet. Without it the player
+    /// is shooting at something they cannot point at, which is exactly the
+    /// confusion the genre solved by marking the target.
+    fn target_layer(&self, world: &mut World, vp: [f32; 2], s: f32, layers: &mut Vec<View>) {
+        let Some(pos) = world.query::<&Player>().iter(world).next().map(|p| p.pos) else {
+            return;
+        };
+        let aim = world.resource::<crate::sim::state::InputState>().aim;
+        if let Some(target) = crate::sim::combat::auto_aim_target(world, pos, aim) {
+            layers.push(ring(
+                vp,
+                s,
+                target + Vec2::new(0.0, 6.0),
+                15.0,
+                palette::CORAL,
+            ));
+        }
+    }
+
+    /// The boss's health, across the top of the arena. A boss is the only fight
+    /// where the player needs to know how much is left before deciding to
+    /// retreat.
+    fn boss_layer(&self, world: &mut World, vp: [f32; 2], s: f32, layers: &mut Vec<View>) {
+        let boss: Option<(Vec2, f32, f32)> = world
+            .query::<&Enemy>()
+            .iter(world)
+            .filter(|enemy| is_boss(enemy.kind))
+            .map(|enemy| (enemy.pos, enemy.hp, enemy.hp_max))
+            .next();
+        let Some((_, hp, max)) = boss else {
+            return;
+        };
+        if max <= 0.0 {
+            return;
+        }
+        let width = 420.0;
+        let y = 122.0;
+        let x = (crate::ui::DESIGN[0] - width) * 0.5;
+        layers.push(RBox(
+            rect(vp, s, [0.0; 4], [x, y, x + width, y + 18.0])
+                .background(palette::INK)
+                .clip_rounded(Dp(9.0 * s))
+                .hit_passthrough(),
+        ));
+        let filled = width * (hp / max).clamp(0.0, 1.0);
+        layers.push(RBox(
+            rect(vp, s, [0.0; 4], [x, y, x + filled, y + 18.0])
+                .background(if hp < max * 0.5 {
+                    palette::CORAL
+                } else {
+                    palette::GOLD
+                })
+                .clip_rounded(Dp(8.0 * s))
+                .hit_passthrough(),
+        ));
+        layers.push(
+            RBox(
+                rect(vp, s, [0.0; 4], [x, y, x + width, y + 18.0])
+                    .align_items(repose_core::prelude::AlignItems::CENTER)
+                    .justify_content(repose_core::JustifyContent::CENTER)
+                    .hit_passthrough(),
+            )
+            .child(label(
+                Modifier::new(),
+                if hp < max * 0.5 { "ENRAGED" } else { "BOSS" },
+                12.0,
+                palette::CREAM,
+                s,
+            )),
+        );
     }
 
     fn backdrop_layer(&self, ctx: &RenderContext) -> View {

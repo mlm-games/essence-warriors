@@ -27,6 +27,7 @@ pub fn compose(ui: &SharedUi, s: f32, vp: [f32; 2], sink: &Sink) -> View {
         bar(ui.armor, ui.max_armor, vp, s, TOP + 17.0),
         energy(ui, s, vp),
         weapon_chip(ui, s, vp),
+        statuses(ui, s, vp),
         buffs(ui, s, vp),
     ]);
     let centre = Row(rect(
@@ -176,6 +177,34 @@ fn energy(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
         s,
     );
     ZStack(Modifier::new().fill_max_size()).child(vec![track, fill, readout])
+}
+
+/// Whatever is on the player right now, above the buff slots: burning, frozen,
+/// poisoned, stunned, shocked.
+fn statuses(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
+    if ui.statuses.is_empty() {
+        return Spacer();
+    }
+    let mut children: Vec<View> = ui
+        .statuses
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let x = 20.0 + index as f32 * 96.0;
+            RBox(
+                rect(vp, s, [0.0; 4], [x, 74.0, x + 90.0, 74.0 + 19.0])
+                    .background(CORAL)
+                    .clip_rounded(Dp(7.0 * s))
+                    .border(Dp(2.0 * s), INK, Dp(6.0 * s))
+                    .hit_passthrough(),
+            )
+            .child(label(Modifier::new(), name, 11.0, CREAM, s))
+        })
+        .collect();
+    if children.len() > 4 {
+        children.truncate(4);
+    }
+    ZStack(Modifier::new().fill_max_size()).child(children)
 }
 
 /// The gun in hand and the one behind it, so the swap is never a guess.

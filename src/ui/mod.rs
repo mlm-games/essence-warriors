@@ -19,6 +19,7 @@ use crate::sim::progression;
 use crate::sim::rooms;
 use crate::sim::save::SaveGame;
 use crate::sim::state::{BreakThen, Panel, Phase, Player, Pops, RunState};
+use crate::sim::status::Statuses;
 use crate::sim::weapons;
 use palette::{CREAM, label, rect};
 
@@ -140,6 +141,8 @@ pub struct SharedUi {
     pub offhand: String,
     pub buffs: Vec<(&'static str, &'static str)>,
     pub buff_free: usize,
+    /// Whatever is on the player: burning, frozen, poisoned, stunned, shocked.
+    pub statuses: Vec<&'static str>,
     pub character: &'static str,
     pub skill_name: &'static str,
     pub skill_cd: f32,
@@ -201,6 +204,7 @@ impl Default for SharedUi {
             weapon_props: Vec::new(),
             offhand: String::new(),
             buffs: Vec::new(),
+            statuses: Vec::new(),
             buff_free: crate::sim::state::BUFF_SLOTS,
             character: "VOLT",
             skill_name: "AEGIS",
@@ -293,6 +297,30 @@ pub fn sync_shared_ui(world: &mut World, ui: &mut SharedUi) {
             .map(|buff| (buff.name(), buff.blurb()))
             .collect();
         ui.buff_free = crate::sim::state::BUFF_SLOTS - player.buff_count();
+        ui.statuses = world
+            .query::<&Statuses>()
+            .iter(world)
+            .next()
+            .map(|statuses| {
+                let mut names = Vec::new();
+                if statuses.burn_t > 0.0 {
+                    names.push("BURN");
+                }
+                if statuses.poison_t > 0.0 {
+                    names.push("POISON");
+                }
+                if statuses.freeze_t > 0.0 {
+                    names.push("FROZEN");
+                }
+                if statuses.stun_t > 0.0 {
+                    names.push("STUNNED");
+                }
+                if statuses.shock_t > 0.0 {
+                    names.push("SHOCKED");
+                }
+                names
+            })
+            .unwrap_or_default();
         let def = heroes::def(player.character);
         ui.character = def.name;
         ui.skill_name = def.skill.name();
