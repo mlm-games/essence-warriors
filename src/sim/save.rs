@@ -5,17 +5,32 @@ use bevy_ecs::prelude::Resource;
 use game_utils::save::SaveManager;
 use game_utils::save_store::SaveStore;
 use game_utils::storage::FsStorage;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-const APP: &str = "essence_warriors.json";
+const APP: &str = "essence-warriors.json";
 
 /// The cloud key `Bridge.storage` holds this save under.
 pub const CLOUD_KEY: &str = "essence_warriors_save";
+/// Bumping this drops fields a newer schema no longer understands.
+pub const SCHEMA: u32 = 1;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SaveData {
     #[serde(default)]
-    pub best_score: i32,
+    pub schema: u32,
+    #[serde(default)]
+    pub essence: i64,
+    #[serde(default)]
+    pub best_floor: u32,
+    #[serde(default)]
+    pub best_run_essence: i32,
+    #[serde(default)]
+    pub total_runs: u32,
+    #[serde(default)]
+    pub wins: u32,
+    #[serde(default)]
+    pub loops: u32,
     #[serde(default)]
     pub muted: bool,
 }
@@ -36,19 +51,43 @@ impl Default for SaveGame {
 
 impl SaveGame {
     pub fn new() -> Self {
-        let manager = SaveManager::new("com", "mlm-games", "WebGame", APP, 1);
+        let manager = SaveManager::new("com", "mlm-games", "EssenceWarriors", APP, SCHEMA);
         let store = SaveStore::new(manager.data_dir(), APP);
-        let mut data = SaveData::default();
+        let mut data = SaveData {
+            schema: SCHEMA,
+            ..SaveData::default()
+        };
         let loaded = store.load(&SaveStore::<FsStorage>::is_intact_json, &[]);
         if let Some(bytes) = loaded.data
             && let Ok(parsed) = serde_json::from_slice::<SaveData>(&bytes)
         {
+            if parsed.schema > SCHEMA {
+                log::warn!(
+                    "essence-warriors: save schema {} is newer than {}, keeping it",
+                    parsed.schema,
+                    SCHEMA
+                );
+            }
             data = parsed;
         }
+        data.schema = data.schema.max(SCHEMA);
         Self {
             data,
             cloud_dirty: false,
             store,
+        }
+    }
+
+    /// A save that never touches the player's file: the first boot before a
+    /// store exists, and the sim's headless tests.
+    pub fn memory() -> Self {
+        Self {
+            data: SaveData {
+                schema: SCHEMA,
+                ..SaveData::default()
+            },
+            cloud_dirty: false,
+            store: SaveStore::new(std::env::temp_dir(), APP),
         }
     }
 
@@ -69,11 +108,24 @@ impl SaveGame {
             return false;
         }
         let before = serde_json::to_string(&self.data).unwrap_or_default();
-        if let Some(best) = cloud.get("best_score").and_then(|v| v.as_i64())
-            && best > self.data.best_score as i64
-        {
-            self.data.best_score = best as i32;
-        }
+        self.field(cloud, "essence", |data, value: i64| {
+            data.essence += value.max(0);
+        });
+        self.field(cloud, "best_floor", |data, value: u32| {
+            data.best_floor = data.best_floor.max(value);
+        });
+        self.field(cloud, "best_run_essence", |data, value: i32| {
+            data.best_run_essence = data.best_run_essence.max(value);
+        });
+        self.field(cloud, "total_runs", |data, value: u32| {
+            data.total_runs += value;
+        });
+        self.field(cloud, "wins", |data, value: u32| {
+            data.wins += value;
+        });
+        self.field(cloud, "loops", |data, value: u32| {
+            data.loops = data.loops.max(value);
+        });
         if let Some(muted) = cloud.get("muted").and_then(|v| v.as_bool()) {
             self.data.muted = muted;
         }
@@ -82,5 +134,19 @@ impl SaveGame {
             self.save_data();
         }
         changed
+    }
+
+    fn field<T: DeserializeOwned>(
+        &mut self,
+        cloud: &serde_json::Value,
+        key: &str,
+        apply: impl FnOnce(&mut SaveData, T),
+    ) {
+        if let Some(value) = cloud
+            .get(key)
+            .and_then(|v| serde_json::from_value::<T>(v.clone()).ok())
+        {
+            apply(&mut self.data, value);
+        }
     }
 }

@@ -8,29 +8,32 @@ use repose_core::{AlignItems, Dp, JustifyContent, PaddingValues, Sp};
 use repose_ui::{Box as RBox, Spacer, TextStyle as _, ViewExt as _};
 
 /// The outline color: every sprite, chip and button wears it, ~3 px at the
-/// design grid. Blumgi art is literally this navy line plus flat fills.
-pub const INK: Color = Color(0x1E, 0x2A, 0x4A, 0xFF);
-/// The sky the demo plays on, and the page background.
-pub const SKY: Color = Color(0x7F, 0xC9, 0xF2, 0xFF);
-/// Sibling sky tone: rays, hills, anything behind the play field.
-pub const SKY_DARK: Color = Color(0x5F, 0xAC, 0xDE, 0xFF);
-pub const CORAL: Color = Color(0xF4, 0x71, 0x6A, 0xFF);
-pub const GOLD: Color = Color(0xFF, 0xC9, 0x3C, 0xFF);
-pub const GOLD_DARK: Color = Color(0xE0, 0x9B, 0x1F, 0xFF);
+/// design grid. The art is literally this navy line plus flat fills.
+pub const INK: Color = Color(0x0F, 0x14, 0x28, 0xFF);
+/// The hollow the fight happens on, and the page background: a dark navy, so
+/// the saturated actors read as stickers cut out of it.
+pub const SKY: Color = Color(0x15, 0x1B, 0x30, 0xFF);
+/// Sibling tone: rays, hills, anything behind the play field.
+pub const SKY_DARK: Color = Color(0x21, 0x2A, 0x47, 0xFF);
+/// Raised surfaces: cover blocks, deep panels.
+pub const SKY_DEEP: Color = Color(0x2E, 0x3A, 0x5E, 0xFF);
+pub const CORAL: Color = Color(0xE0, 0x52, 0x3C, 0xFF);
+pub const GOLD: Color = Color(0xF0, 0xB9, 0x3B, 0xFF);
+pub const GOLD_DARK: Color = Color(0xC9, 0x8A, 0x18, 0xFF);
 pub const CYAN: Color = Color(0x46, 0xC8, 0xF5, 0xFF);
-pub const PINK: Color = Color(0xFF, 0x9E, 0xB1, 0xFF);
-pub const GREEN: Color = Color(0x7B, 0xD8, 0x8F, 0xFF);
+pub const PINK: Color = Color(0xE0, 0x72, 0x8C, 0xFF);
+pub const GREEN: Color = Color(0x57, 0xB8, 0x72, 0xFF);
 /// Cream: the text, the panels, the card fills.
-pub const CREAM: Color = Color(0xFF, 0xF8, 0xEA, 0xFF);
-/// Panel scrim: the ink at partial alpha, so the world stays readable.
-pub const SCRIM: Color = Color(0x1E, 0x2A, 0x4A, 0x66);
-pub const BUTTON_SHADOW: Color = Color(0x1E, 0x2A, 0x4A, 0x33);
-pub const TOUCH_BG: Color = Color(0xFF, 0xF8, 0xEA, 0x99);
-pub const TOUCH_RING: Color = Color(0x1E, 0x2A, 0x4A, 0xFF);
-pub const TOUCH_SHADOW: Color = Color(0x1E, 0x2A, 0x4A, 0x22);
+pub const CREAM: Color = Color(0xED, 0xE3, 0xD0, 0xFF);
+/// Panel scrim: the ink at high alpha, so the world goes quiet under a menu.
+pub const SCRIM: Color = Color(0x08, 0x0B, 0x16, 0xCC);
+pub const BUTTON_SHADOW: Color = Color(0x08, 0x0B, 0x16, 0x66);
+pub const TOUCH_BG: Color = Color(0xED, 0xE3, 0xD0, 0xAA);
+pub const TOUCH_RING: Color = Color(0x0F, 0x14, 0x28, 0xFF);
+pub const TOUCH_SHADOW: Color = Color(0x08, 0x0B, 0x16, 0x55);
 pub const TOUCH_KNOB: Color = Color(0xFF, 0xFF, 0xFF, 0xFF);
-pub const TOUCH_KNOB_DARK: Color = Color(0xC9, 0xD8, 0xEE, 0xFF);
-pub const TOUCH_CENTER: Color = Color(0x1E, 0x2A, 0x4A, 0xFF);
+pub const TOUCH_KNOB_DARK: Color = Color(0xB9, 0xC4, 0xDB, 0xFF);
+pub const TOUCH_CENTER: Color = Color(0x0F, 0x14, 0x28, 0xFF);
 
 pub const FONT: &str = "Fredoka";
 

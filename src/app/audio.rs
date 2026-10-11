@@ -14,6 +14,12 @@ impl SfxCue {
     /// The cue name, the key the audio service stores it under.
     pub fn name(self) -> &'static str {
         match self {
+            Self::Shoot => "shoot",
+            Self::Hit => "hit",
+            Self::Hurt => "hurt",
+            Self::Dash => "dash",
+            Self::Floor => "floor",
+            Self::Boss => "boss",
             Self::Pickup => "pickup",
             Self::Ui => "ui",
             Self::Death => "death",
@@ -21,7 +27,18 @@ impl SfxCue {
         }
     }
 
-    const ALL: [SfxCue; 4] = [SfxCue::Pickup, SfxCue::Ui, SfxCue::Death, SfxCue::Revive];
+    const ALL: [SfxCue; 10] = [
+        SfxCue::Shoot,
+        SfxCue::Hit,
+        SfxCue::Hurt,
+        SfxCue::Dash,
+        SfxCue::Floor,
+        SfxCue::Boss,
+        SfxCue::Pickup,
+        SfxCue::Ui,
+        SfxCue::Death,
+        SfxCue::Revive,
+    ];
 }
 
 pub struct AudioDirector {
@@ -60,14 +77,19 @@ impl AudioDirector {
     }
 }
 
-/// One exponential-decaying blip: frequency glide and decay length per cue.
+/// One exponential-decaying blip: frequency glide, decay length and noise per
+/// cue. A rising arpeggio is two glides in sequence.
 fn render_blip(cue: SfxCue, rng: &mut Rng) -> Vec<f32> {
     let (frames, f0, f1, decay, noise) = match cue {
+        SfxCue::Shoot => (900, 720.0, 340.0, 0.14, 0.12),
+        SfxCue::Hit => (700, 260.0, 120.0, 0.2, 0.3),
+        SfxCue::Hurt => (1400, 420.0, 90.0, 0.4, 0.4),
+        SfxCue::Dash => (800, 300.0, 880.0, 0.2, 0.08),
+        SfxCue::Floor => (2200, 440.0, 990.0, 0.3, 0.0),
+        SfxCue::Boss => (2600, 180.0, 620.0, 0.5, 0.2),
         SfxCue::Pickup => (2200, 880.0, 1320.0, 0.16, 0.0),
         SfxCue::Ui => (1600, 440.0, 660.0, 0.10, 0.0),
         SfxCue::Death => (7000, 320.0, 90.0, 0.55, 0.35),
-        // A rising arpeggio, not a single glide: the revive should read as a
-        // second wind, not a blip.
         SfxCue::Revive => (6000, 330.0, 990.0, 0.45, 0.0),
     };
     let jitter = 0.98 + 0.04 * rng.randf();

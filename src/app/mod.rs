@@ -23,11 +23,15 @@ use web_time::{Duration, Instant};
 
 use crate::rigs::Rigs;
 use crate::sim::save::SaveGame;
-use crate::sim::state::{Intents, RunState, Transition, apply_intents, break_system, spawn_world};
+use crate::sim::state::{
+    InputState, Intents, Pops, RunState, SfxQueue, Transition, apply_intents, break_system,
+    spawn_world,
+};
 use crate::sim::{platform as sim_platform, state};
 use crate::ui::palette;
 use crate::ui::{
-    SharedUi, Sink, TouchHandle, UiAction, UiActions, compose_root, drain_actions, sync_shared_ui,
+    DashHandle, SharedUi, Sink, TouchHandle, UiAction, UiActions, compose_root, drain_actions,
+    sync_shared_ui,
 };
 
 use self::audio::AudioDirector;
@@ -56,6 +60,8 @@ pub struct App {
     rigs: Rigs,
     audio: AudioDirector,
     held: HashSet<PhysicalKey>,
+    /// Last frame's held keys, for one-shot edges the schedule must see.
+    was_held: HashSet<PhysicalKey>,
     viewport_dp: [f32; 2],
 }
 
@@ -76,21 +82,23 @@ impl App {
         let mut sim = Sim::with_default_step();
         let save = SaveGame::new();
         let muted = save.data.muted;
-        let best = save.data.best_score;
+        let best = save.data.best_floor;
         sim.world.insert_resource(save);
         sim.world.init_resource::<UiActions>();
         sim.world.insert_resource(RunState {
             best,
             ..RunState::default()
         });
-        sim.world.insert_resource(state::InputState::default());
+        sim.world.insert_resource(InputState::default());
         sim.world.insert_resource(Intents::default());
-        sim.world.insert_resource(state::Pops::default());
-        sim.world.insert_resource(state::SfxQueue::default());
+        sim.world.insert_resource(Pops::default());
+        sim.world.insert_resource(SfxQueue::default());
         sim.world.insert_resource(sim_platform::Platform::default());
         sim.world.insert_resource(Transition::default());
         spawn_world(&mut sim.world);
-        let touch = TouchHandle::default();
+        let touch: TouchHandle = Default::default();
+        let aim: TouchHandle = Default::default();
+        let dash: DashHandle = Default::default();
         Self {
             sim,
             platform: host,
@@ -98,12 +106,15 @@ impl App {
             staging: Staging::shared(),
             shortcut_edges: shared_edges(),
             ui: SharedUi {
-                touch,
+                move_stick: touch,
+                aim,
+                dash_btn: dash,
                 ..SharedUi::default()
             },
             rigs: Rigs::new(),
             audio: AudioDirector::new(muted),
             held: HashSet::new(),
+            was_held: HashSet::new(),
             viewport_dp: state::WORLD,
         }
     }
@@ -138,7 +149,7 @@ impl App {
         let steps = self.advance(dt);
         self.rigs.tick(steps);
         self.sync_audio(dt);
-        sync_shared_ui(&self.sim.world, &mut self.ui);
+        sync_shared_ui(&mut self.sim.world, &mut self.ui);
         self.compose(ctx)
     }
 
@@ -158,26 +169,79 @@ impl App {
         }
     }
 
+    /// One input frame, merged from three sources: keys and the mouse on
+    /// desktop, the two sticks and the dash button on touch. The aim stick
+    /// wins when held; otherwise the mouse aims, and firing follows the aim
+    /// button or the stick being out.
     fn feed_input(&mut self) {
         let x = i32::from(self.key(PhysicalKey::KeyD) || self.key(PhysicalKey::ArrowRight))
             - i32::from(self.key(PhysicalKey::KeyA) || self.key(PhysicalKey::ArrowLeft));
         let y = i32::from(self.key(PhysicalKey::KeyS) || self.key(PhysicalKey::ArrowDown))
             - i32::from(self.key(PhysicalKey::KeyW) || self.key(PhysicalKey::ArrowUp));
-        let mut dir = Vec2::new(x as f32, y as f32) + self.ui.touch.borrow().value;
+        let mut dir = Vec2::new(x as f32, y as f32) + self.ui.move_stick.borrow().value;
         if dir.length() > 1.0 {
             dir = dir.normalize();
         }
+
+        let aim_stick = self.ui.aim.borrow().value;
+        let player_pos = self
+            .sim
+            .world
+            .query::<&crate::sim::state::Player>()
+            .iter(&self.sim.world)
+            .next()
+            .map(|p| p.pos);
+        let mut aim = if aim_stick.length_squared() > 0.02 {
+            aim_stick.normalize_or_zero()
+        } else if let (Some(pos), Some(pointer)) = (player_pos, *self.ui.pointer.borrow()) {
+            let delta = pointer - pos;
+            if delta.length_squared() > 4.0 {
+                delta.normalize_or_zero()
+            } else {
+                Vec2::ZERO
+            }
+        } else {
+            Vec2::ZERO
+        };
+        // Nothing to aim at yet: shoot where you walk, so the first floor
+        // never feels like a dead stick.
+        if aim.length_squared() < 0.02 && dir.length_squared() > 0.02 {
+            aim = dir.normalize_or_zero();
+        }
+
+        let firing =
+            self.ui.aim.borrow().active || self.pointer_down() || self.key(PhysicalKey::KeyJ);
+        let dash = self.ui.dash_btn.borrow().down || self.pressed(PhysicalKey::Space);
+
         let playing = self.sim.world.resource::<RunState>().playing();
         // A finger that is still down when the run ends must not keep walking
         // the player through the menu.
         if !playing {
-            self.ui.touch.borrow_mut().release();
+            self.ui.move_stick.borrow_mut().release();
+            self.ui.aim.borrow_mut().release();
+            self.ui.dash_btn.borrow_mut().down = false;
         }
-        self.sim.world.resource_mut::<state::InputState>().dir = dir;
+        {
+            let mut input = self.sim.world.resource_mut::<state::InputState>();
+            input.dir = dir;
+            input.aim = aim;
+            input.firing = firing;
+            input.dash = dash;
+        }
+        self.was_held = self.held.clone();
     }
 
     fn key(&self, key: PhysicalKey) -> bool {
         self.held.contains(&key)
+    }
+
+    /// The edge of a press, so a dash is one dash.
+    fn pressed(&self, key: PhysicalKey) -> bool {
+        self.held.contains(&key) && !self.was_held.contains(&key)
+    }
+
+    fn pointer_down(&self) -> bool {
+        *self.ui.pointer_down.borrow()
     }
 
     fn apply_action(&mut self, action: UiAction) {
@@ -226,6 +290,7 @@ impl App {
     }
 
     fn compose(&mut self, ctx: &RenderContext) -> View {
+        let arena = arena_layer(&self.ui);
         let world = self
             .rigs
             .world_view(&mut self.sim.world, ctx, self.viewport_dp);
@@ -257,7 +322,7 @@ impl App {
                     false
                 }),
         )
-        .child((world, root, wipe))
+        .child((arena, world, root, wipe))
     }
 
     /// The gold disc of the scene wipe. It is a square box pinned by
@@ -287,6 +352,39 @@ impl App {
         )
         .child(Spacer())
     }
+}
+
+/// The desktop mouse: where the cursor is, in design units, and whether a
+/// button is down. Sits below the HUD, so the corner icons stay clickable.
+fn arena_layer(ui: &SharedUi) -> View {
+    let s = ui.ui_scale();
+    let move_pointer = ui.pointer.clone();
+    let down = ui.pointer_down.clone();
+    let down_pointer = ui.pointer.clone();
+    let clear = ui.pointer_down.clone();
+    let clear2 = ui.pointer_down.clone();
+    RBox(
+        Modifier::new()
+            .fill_max_size()
+            .hit_passthrough()
+            .on_pointer_move(move |e| {
+                *move_pointer.borrow_mut() = Some(design(e.window_position, s));
+            })
+            .on_pointer_down(move |e| {
+                *down.borrow_mut() = true;
+                *down_pointer.borrow_mut() = Some(design(e.window_position, s));
+            })
+            .on_pointer_up(move |_| *clear.borrow_mut() = false)
+            .on_pointer_cancel(move |_| *clear2.borrow_mut() = false),
+    )
+    .child(Spacer())
+}
+
+/// A window position in design units: the widget tree lays out in dp.
+fn design(px: repose_core::Vec2, scale: f32) -> Vec2 {
+    let density = repose_core::locals::effective_density_scale().max(1e-6);
+    let scale = density * scale.max(1e-6);
+    Vec2::new(px.x / scale, px.y / scale)
 }
 
 /// The design view in dp: the polled surface divided by the density scale, so

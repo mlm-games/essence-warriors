@@ -1,5 +1,7 @@
-//! Virtual stick: the left of the screen, floating where the pointer lands.
-//! Mouse drags drive it too, so desktop is playable without a keyboard.
+//! Virtual sticks: the move stick on the left of the screen, the aim stick on
+//! the right, each floating where the pointer lands. Mouse drags drive the
+//! move stick too, so desktop is playable without a keyboard. The dash button
+//! sits between them, above the aim zone.
 
 use glam::Vec2;
 use repose_core::input::{PointerEvent, PointerKind};
@@ -12,8 +14,11 @@ use palette::{TOUCH_BG, TOUCH_CENTER, TOUCH_KNOB, TOUCH_KNOB_DARK, TOUCH_RING, T
 
 /// How far the knob travels from the origin, in design units.
 const MAX_R: f32 = 46.0;
-/// The stick only claims the left of the screen.
+/// The move stick only claims the left of the screen.
 const ZONE_X: f32 = 0.45;
+/// The aim stick takes the rest, below the HUD row, so the corner icons stay
+/// reachable.
+const AIM_ZONE: [f32; 4] = [0.55, 0.16, 1.0, 1.0];
 
 #[derive(Default)]
 pub struct TouchState {
@@ -63,12 +68,26 @@ fn design_pos(px: CoreVec2, scale: f32) -> Vec2 {
 
 pub fn compose(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
     if !matches!(ui.phase, crate::sim::state::Phase::Playing) || ui.paused || ui.modal {
-        ui.touch.borrow_mut().release();
+        ui.move_stick.borrow_mut().release();
+        ui.aim.borrow_mut().release();
+        ui.dash_btn.borrow_mut().down = false;
         return Spacer();
     }
-    let handle = ui.touch.clone();
+    let move_zone = stick_zone(ui.move_stick.clone(), s, vp, ZONE_X, 0.0);
+    let aim_zone = stick_zone(ui.aim.clone(), s, vp, AIM_ZONE[0], AIM_ZONE[1]);
+    let dash = dash_button(ui, s, vp);
+    ZStack(Modifier::new().fill_max_size()).child(vec![
+        RBox(move_zone).child(Spacer()),
+        RBox(aim_zone).child(Spacer()),
+        dash,
+        ring(ui.move_stick.clone(), s, vp),
+        ring(ui.aim.clone(), s, vp),
+    ])
+}
+
+fn stick_zone(handle: super::TouchHandle, s: f32, vp: [f32; 2], left: f32, top: f32) -> Modifier {
     handle.borrow_mut().scale = s;
-    let zone = palette::rect(vp, s, [0.0, 0.0, ZONE_X, 1.0], [0.0; 4])
+    palette::rect(vp, s, [left, top, 1.0, 1.0], [0.0; 4])
         .on_pointer_down({
             let handle = handle.clone();
             move |e: PointerEvent| {
@@ -103,8 +122,7 @@ pub fn compose(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
             }
         })
         .on_pointer_up(release_for(&handle))
-        .on_pointer_cancel(release_for(&handle));
-    ZStack(Modifier::new().fill_max_size()).child(vec![RBox(zone).child(Spacer()), ring(ui, s, vp)])
+        .on_pointer_cancel(release_for(&handle))
 }
 
 fn release_for(handle: &super::TouchHandle) -> impl Fn(PointerEvent) + 'static {
@@ -118,8 +136,8 @@ fn release_for(handle: &super::TouchHandle) -> impl Fn(PointerEvent) + 'static {
     }
 }
 
-fn ring(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
-    let touch = ui.touch.borrow();
+fn ring(handle: super::TouchHandle, s: f32, vp: [f32; 2]) -> View {
+    let touch = handle.borrow();
     if !touch.active {
         return Spacer();
     }
@@ -133,4 +151,43 @@ fn ring(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
         palette::disc(vp, s, knob, 16.0, TOUCH_KNOB_DARK),
         palette::disc(vp, s, knob, 13.0, TOUCH_KNOB),
     ])
+}
+
+/// The dash button: held, not clicked, so the shell can see the press.
+fn dash_button(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
+    let side = 58.0;
+    let x = vp[0] - side - 26.0;
+    let y = vp[1] - side - 26.0;
+    let handle = ui.dash_btn.clone();
+    RBox(
+        palette::rect(vp, s, [0.0; 4], [x, y, x + side, y + side])
+            .background(palette::CORAL)
+            .border(
+                repose_core::Dp(3.0 * s),
+                palette::INK,
+                repose_core::Dp(16.0 * s),
+            )
+            .on_pointer_down({
+                let handle = handle.clone();
+                move |e: PointerEvent| {
+                    handle.borrow_mut().down = true;
+                    e.consume();
+                }
+            })
+            .on_pointer_up({
+                let handle = handle.clone();
+                move |e: PointerEvent| {
+                    handle.borrow_mut().down = false;
+                    e.consume();
+                }
+            })
+            .on_pointer_cancel({
+                let handle = handle.clone();
+                move |e: PointerEvent| {
+                    handle.borrow_mut().down = false;
+                    e.consume();
+                }
+            }),
+    )
+    .child(palette::icon("bolt", 30.0, s))
 }

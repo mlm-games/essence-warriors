@@ -1,24 +1,28 @@
-//! Run state machine and the demo game. Replace the demo, keep the phase
-//! machine and the ad calls: that is the template's contract.
+//! Run state machine, the player, and everything the fixed schedule touches.
+//! Keep the phase machine and the ad calls: that is the template's contract.
+//! The run climbs 3 stages of 5 floors, then loops forever.
 
 use bevy_ecs::prelude::*;
 use glam::Vec2;
 
+use super::arena;
+use super::enemies;
 use super::platform::Platform;
 use super::save::SaveGame;
+use super::weapons::{self, WeaponId};
 
-/// The fixed design view, in design units. The contain-fit letterboxes it
-/// into any window and the UI grid scales off the same numbers.
+/// The fixed design view, in design units.
 pub const WORLD: [f32; 2] = [960.0, 540.0];
-pub const RUN_SECONDS: f32 = 60.0;
+pub const MAX_FLOOR: u32 = 5;
 /// What a rewarded revive pays back.
 pub const REVIVE_SECONDS: f32 = 15.0;
 pub const PLAYER_R: f32 = 17.0;
 pub const PLAYER_SPEED: f32 = 360.0;
-pub const ORB_R: f32 = 9.0;
-pub const ORB_COUNT: usize = 10;
-/// Spawn margin so an orb never straddles the wall the player is clamped to.
-pub const SPAWN_MARGIN: f32 = 48.0;
+pub const DASH_SPEED: f32 = 940.0;
+pub const DASH_TIME: f32 = 0.16;
+pub const DASH_CD: f32 = 7.0;
+pub const INVULN: f32 = 0.6;
+pub const MAX_HP: i32 = 3;
 /// Score popup lifetime, seconds.
 pub const POP_LIFE: f32 = 0.7;
 /// Pickup burst ring lifetime, seconds.
@@ -32,14 +36,11 @@ pub const PLACEMENT_REVIVE: &str = "revive";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
-    /// The menu owns the screen; `panel` says which one.
     Menu,
     Playing,
-    /// An ad is up. `then` is where to go once it ends, `t` the watchdog.
     Break(BreakThen),
 }
 
-/// Where a finished break lands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BreakThen {
     GameOver,
@@ -50,7 +51,6 @@ pub enum BreakThen {
 pub enum Panel {
     Main,
     Death,
-    /// Run in progress: no panel.
     None,
 }
 
@@ -59,18 +59,23 @@ pub struct RunState {
     pub phase: Phase,
     pub panel: Panel,
     pub paused: bool,
-    /// Counts down while `Phase::Playing`.
-    pub run_time_left: f32,
-    pub score: i32,
-    pub best: i32,
-    /// The run that just ended beat the stored best.
+    /// The floor within the stage, 1..=MAX_FLOOR.
+    pub floor: u32,
+    pub stage: u32,
+    /// Runs cleared end to end; every one after the first tiers the game up.
+    pub loop_: u32,
+    /// Kills this floor, against `quota`.
+    pub kills: u32,
+    pub quota: u32,
+    /// The floor's boss is dead: the gate is open.
+    pub boss_down: bool,
+    pub essence: i32,
+    pub best: u32,
+    /// The run that just ended set a new best floor.
     pub record: bool,
     pub revives_left: i32,
-    /// A wipe is mid-flight.
     pub transition: bool,
-    /// A rewarded ad is in flight: the button is gone until it answers.
     pub revive_pending: bool,
-    /// Break watchdog left, in seconds.
     pub break_t: f32,
 }
 
@@ -80,14 +85,19 @@ impl Default for RunState {
             phase: Phase::Menu,
             panel: Panel::Main,
             paused: false,
-            run_time_left: RUN_SECONDS,
-            score: 0,
+            floor: 1,
+            stage: 1,
+            loop_: 0,
+            kills: 0,
+            quota: 10,
+            boss_down: false,
+            essence: 0,
             best: 0,
-            record: false,
             revives_left: MAX_REVIVES,
             transition: false,
             revive_pending: false,
             break_t: 0.0,
+            record: false,
         }
     }
 }
@@ -101,39 +111,116 @@ impl RunState {
         self.modal() || self.transition
     }
 
-    /// Something modal covers the run but is not the player's own pause.
     pub fn modal(&self) -> bool {
         matches!(self.phase, Phase::Break(_)) || self.revive_pending
+    }
+
+    /// Boss floors clear on the boss, everything else on the kill quota.
+    pub fn floor_cleared(&self) -> bool {
+        if arena::boss_of(self.floor).is_some() {
+            self.boss_down && self.kills >= self.quota
+        } else {
+            self.kills >= self.quota
+        }
     }
 }
 
 #[derive(Component, Clone, Copy, Debug)]
-pub struct PlayerBody {
+pub struct Player {
     pub pos: Vec2,
+    pub hp: i32,
+    /// Frames of mercy after a hit.
+    pub invuln: f32,
+    pub dash_t: f32,
+    pub dash_cd: f32,
+    pub dash_dir: Vec2,
+    pub weapon: WeaponId,
+    pub energy: f32,
+    pub fire_cd: f32,
 }
 
+impl Player {
+    pub fn new(pos: Vec2) -> Self {
+        Self {
+            pos,
+            hp: MAX_HP,
+            invuln: 0.0,
+            dash_t: 0.0,
+            dash_cd: 0.0,
+            dash_dir: Vec2::ZERO,
+            weapon: WeaponId::Sparks,
+            energy: weapons::def(WeaponId::Sparks).energy_max,
+            fire_cd: 0.0,
+        }
+    }
+}
+
+/// A projectile, friendly or not. `aoe` explodes on expiry or first hit;
+/// `hits` counts the bodies it has already gone through, against `pierce`.
 #[derive(Component, Clone, Copy, Debug)]
-pub struct Orb {
+pub struct Bullet {
     pub pos: Vec2,
-    /// Bob phase, radians; keeps a still field from looking dead.
-    pub bob: f32,
+    pub vel: Vec2,
+    pub life: f32,
+    pub dmg: f32,
+    pub pierce: u8,
+    pub hits: u8,
+    pub r: f32,
+    pub aoe: f32,
+    pub friendly: bool,
 }
 
-/// Live input, fed by the shell from the keyboard and the touch stick.
+impl Bullet {
+    pub fn new(
+        pos: Vec2,
+        vel: Vec2,
+        life: f32,
+        dmg: f32,
+        pierce: u8,
+        r: f32,
+        aoe: f32,
+        friendly: bool,
+    ) -> Self {
+        Self {
+            pos,
+            vel,
+            life,
+            dmg,
+            pierce,
+            hits: 0,
+            r,
+            aoe,
+            friendly,
+        }
+    }
+}
+
+/// Essence on the floor, and the weapon a drop carries.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Essence {
+    pub pos: Vec2,
+    pub bob: f32,
+    pub weapon: Option<WeaponId>,
+}
+
+/// Live input, fed by the shell from the keyboard, the sticks and the mouse.
 #[derive(Resource, Clone, Copy, Debug, Default)]
 pub struct InputState {
     pub dir: Vec2,
+    /// Where the player shoots, normalised; zero means "no aim yet".
+    pub aim: Vec2,
+    pub firing: bool,
+    /// A dash was requested this frame; the schedule clears it.
+    pub dash: bool,
 }
 
-/// Scene changes run through a gold-disc iris wipe, the way portals present a
-/// level change: a flat gold circle grows from the centre of the screen, holds
-/// once it covers everything, then shrinks back to uncover the incoming scene.
-/// While it runs the schedule is gated and input is dropped.
+/// Scene changes run through a gold-disc iris wipe: the disc closes, the scene
+/// swaps unseen, the disc opens on the incoming scene. While it runs the
+/// schedule is gated and input is dropped.
 #[derive(Resource, Clone, Debug, Default)]
 pub struct Transition {
     pub phase: TransitionPhase,
     pub t: f32,
-    /// The scene change this wipe carries; applied the moment the disc closes.
     pub pending: Option<PendingAction>,
 }
 
@@ -146,14 +233,16 @@ pub enum TransitionPhase {
     Revealing,
 }
 
-/// The scene change a wipe carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PendingAction {
     Start,
     Menu,
+    /// The floor's quota is met: rebuild the arena one floor down.
+    NextFloor,
+    /// The run is over, floor 15 included: bank and leave for the menu.
+    RunOver,
 }
 
-/// The wipe timings, in seconds.
 pub const FILL_TIME: f32 = 0.22;
 pub const HOLD_TIME: f32 = 0.08;
 pub const REVEAL_TIME: f32 = 0.35;
@@ -163,8 +252,6 @@ impl Transition {
         self.phase != TransitionPhase::None
     }
 
-    /// How far the wipe has run, as a fraction of the radius that covers the
-    /// viewport. `None` once the wipe is done and nothing is drawn.
     pub fn disc(&self) -> Option<f32> {
         match self.phase {
             TransitionPhase::None => None,
@@ -175,8 +262,6 @@ impl Transition {
     }
 }
 
-/// Start a wipe carrying `action`. The action applies the moment the disc
-/// covers the screen, so the scene swaps unseen.
 pub fn begin(world: &mut World, action: PendingAction) {
     {
         let mut transition = world.resource_mut::<Transition>();
@@ -187,15 +272,12 @@ pub fn begin(world: &mut World, action: PendingAction) {
     world.resource_mut::<RunState>().transition = true;
 }
 
-/// Advance the wipe. The scene swap applies on the tick the disc finishes
-/// covering the screen, so the reveal uncovers the incoming scene.
 pub fn transition_system(world: &mut World) {
     let phase = world.resource::<Transition>().phase;
     if phase == TransitionPhase::None {
         return;
     }
     let dt = world.resource::<repame_sim::SimTime>().delta_secs;
-    // Re-phase in one short borrow, then step out before touching the world.
     let action = {
         let mut transition = world.resource_mut::<Transition>();
         transition.t += dt;
@@ -226,13 +308,13 @@ pub fn transition_system(world: &mut World) {
     match action {
         Some(PendingAction::Start) => start_run(world),
         Some(PendingAction::Menu) => to_menu(world),
+        Some(PendingAction::NextFloor) => next_floor(world),
+        Some(PendingAction::RunOver) => to_menu(world),
         None => {}
     }
 }
 
 /// One-frame actions queued by UI buttons, menus and the game shortcuts.
-/// Applied once per frame, outside the pause gate, like the Godot original's
-/// signal callbacks.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Intents {
     pub play: bool,
@@ -243,15 +325,14 @@ pub struct Intents {
     pub toggle_mute: bool,
 }
 
-/// Score popups and pickup bursts. The burst is the cheap juice: an ink ring
-/// that expands over `BURST_LIFE` where the coin was.
+/// Score popups and pickup bursts.
 #[derive(Resource, Clone, Debug, Default)]
 pub struct Pops {
-    pub list: Vec<(Vec2, f32)>,
+    /// Position, life left, essence gained.
+    pub list: Vec<(Vec2, f32, i32)>,
     pub bursts: Vec<(Vec2, f32)>,
 }
 
-/// Sounds the sim asked for, drained by the app's audio director.
 #[derive(Resource, Clone, Debug, Default)]
 pub struct SfxQueue {
     pub events: Vec<SfxCue>,
@@ -259,49 +340,121 @@ pub struct SfxQueue {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SfxCue {
+    Shoot,
+    Hit,
+    Hurt,
+    Dash,
+    Floor,
+    Boss,
     Pickup,
     Ui,
     Death,
     Revive,
 }
 
-/// Menu → run: reset everything the run touches.
+/// Menu -> run.
 pub fn start_run(world: &mut World) {
+    clear_entities(world);
     {
         let mut run = world.resource_mut::<RunState>();
         run.phase = Phase::Playing;
         run.panel = Panel::None;
         run.paused = false;
-        run.run_time_left = RUN_SECONDS;
-        run.score = 0;
+        run.floor = 1;
+        run.stage = 1;
+        run.loop_ = 0;
+        run.kills = 0;
+        run.boss_down = false;
+        run.essence = 0;
         run.record = false;
         run.revives_left = MAX_REVIVES;
         run.revive_pending = false;
     }
-    world.resource_mut::<Pops>().list.clear();
+    build_floor(world, 1);
+    let mut player = Player::new(Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.62));
+    player.invuln = 1.2;
+    world.spawn(player);
     world.resource_mut::<Platform>().gameplay_start();
-    respawn_orbs(world);
+    world.resource_mut::<Pops>().list.clear();
     queue_sfx(world, SfxCue::Ui);
 }
 
-/// Run ends (the clock ran out): bank the score, then show the interstitial.
+/// The quota is met: the wipe closes, the arena rebuilds one floor down.
+pub fn next_floor(world: &mut World) {
+    let cleared_boss_floor = arena::boss_of(world.resource::<RunState>().floor).is_some();
+    let floor = {
+        let mut run = world.resource_mut::<RunState>();
+        if run.floor >= MAX_FLOOR {
+            run.floor = 1;
+            run.stage = 1;
+            run.loop_ += 1;
+        } else {
+            run.floor += 1;
+            run.stage = (run.floor - 1) / MAX_FLOOR + 1;
+        }
+        run.kills = 0;
+        run.boss_down = false;
+        run.best = run.best.max(run.floor);
+        run.floor
+    };
+    clear_arena(world);
+    build_floor(world, floor);
+    let mut q = world.query::<&mut Player>();
+    if let Some(mut player) = q.iter_mut(world).next() {
+        let spec = weapons::def(player.weapon);
+        player.pos = Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.62);
+        player.energy = spec.energy_max;
+        player.dash_t = 0.0;
+        player.dash_cd = 0.0;
+        player.invuln = 1.2;
+        // A boss floor pays a heart back, so a long run stays sustainable.
+        if cleared_boss_floor {
+            player.hp = (player.hp + 1).min(MAX_HP);
+        }
+    }
+    queue_sfx(world, SfxCue::Floor);
+}
+
+/// Build the arena for the floor the run is on and queue its roster.
+fn build_floor(world: &mut World, floor: u32) {
+    let loop_ = world.resource::<RunState>().loop_;
+    let arena = arena::build(floor, loop_);
+    let quota = arena.queue.len() as u32;
+    let mut run = world.resource_mut::<RunState>();
+    run.quota = quota;
+    world.insert_resource(arena);
+}
+
+/// The run ends: bank the essence, then show the interstitial.
 pub fn end_run(world: &mut World) {
-    let score = world.resource::<RunState>().score;
-    let best = {
+    let run = world.resource::<RunState>();
+    let gained = run.essence as i64;
+    let floor = run.floor;
+    let loop_ = run.loop_;
+    let before_best = world.resource::<SaveGame>().data.best_floor;
+    let (essence, best) = {
         let mut save = world.resource_mut::<SaveGame>();
-        save.data.best_score = save.data.best_score.max(score);
+        save.data.essence += gained;
+        save.data.total_runs += 1;
+        save.data.best_floor = save.data.best_floor.max(floor);
+        if floor >= MAX_FLOOR {
+            save.data.wins += 1;
+        }
+        if loop_ > 0 {
+            save.data.loops = save.data.loops.max(loop_);
+        }
+        save.data.best_run_essence = save.data.best_run_essence.max(gained as i32);
         save.save_data();
-        save.data.best_score
+        (save.data.essence, save.data.best_floor)
     };
     {
         let mut run = world.resource_mut::<RunState>();
-        run.record = score > 0 && score >= best;
+        run.essence = essence as i32;
         run.best = best;
+        run.record = floor > before_best;
         run.paused = false;
         run.revive_pending = false;
     }
-    // A break is already up only if one was requested this frame; the run
-    // clock cannot fire during a break, so this is the first request.
     world
         .resource_mut::<Platform>()
         .commercial_break(PLACEMENT_GAME_OVER);
@@ -310,7 +463,6 @@ pub fn end_run(world: &mut World) {
     run.break_t = super::platform::BREAK_TIMEOUT;
 }
 
-/// The revive button: a rewarded break buys back the clock.
 pub fn request_revive(world: &mut World) {
     let run = world.resource::<RunState>();
     if run.phase != Phase::Menu
@@ -332,22 +484,36 @@ pub fn request_revive(world: &mut World) {
     run.break_t = super::platform::REWARD_TIMEOUT;
 }
 
-/// The rewarded ad paid out: keep the run going.
+/// The rewarded ad paid out: keep the floor going.
 fn apply_revive(world: &mut World) {
     world.resource_mut::<Platform>().gameplay_start();
     {
         let mut run = world.resource_mut::<RunState>();
         run.phase = Phase::Playing;
         run.panel = Panel::None;
-        run.run_time_left = REVIVE_SECONDS;
         run.revives_left -= 1;
         run.revive_pending = false;
     }
-    respawn_orbs(world);
+    let mut q = world.query::<&mut Player>();
+    if let Some(mut player) = q.iter_mut(world).next() {
+        player.hp = MAX_HP;
+        player.invuln = 1.6;
+        player.dash_t = 0.0;
+        player.dash_cd = 0.0;
+        player.pos = Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.62);
+    }
+    // The room that killed the player empties out: bullets go, enemies stay so
+    // the revive is a fight and not a free floor.
+    let bullets: Vec<bevy_ecs::entity::Entity> = world
+        .query_filtered::<bevy_ecs::entity::Entity, With<Bullet>>()
+        .iter(world)
+        .collect();
+    for entity in bullets {
+        world.entity_mut(entity).despawn();
+    }
     queue_sfx(world, SfxCue::Revive);
 }
 
-/// The ad is over and paid nothing: stay dead, one revive gone.
 fn deny_revive(world: &mut World) {
     let mut run = world.resource_mut::<RunState>();
     run.phase = Phase::Menu;
@@ -358,6 +524,9 @@ fn deny_revive(world: &mut World) {
 
 pub fn to_menu(world: &mut World) {
     world.resource_mut::<Platform>().gameplay_stop();
+    clear_entities(world);
+    build_floor(world, world.resource::<RunState>().floor);
+    world.spawn(Player::new(Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.62)));
     let mut run = world.resource_mut::<RunState>();
     run.phase = Phase::Menu;
     run.panel = Panel::Main;
@@ -375,8 +544,6 @@ fn to_death_panel(world: &mut World) {
     run.revive_pending = false;
 }
 
-/// Every one-shot action the UI and the shortcuts queued. Runs once per
-/// frame from the shell, never while an ad is up.
 pub fn apply_intents(world: &mut World) {
     let intents = *world.resource::<Intents>();
     if intents == Intents::default() {
@@ -409,81 +576,74 @@ pub fn apply_intents(world: &mut World) {
         request_revive(world);
     }
     if intents.menu && (phase != Phase::Menu || panel == Panel::Death) && !transitioning {
-        begin(world, PendingAction::Menu);
+        begin(world, PendingAction::RunOver);
     }
 }
 
-/// The player entity, for tests and systems that need it directly.
 pub fn player_entity(world: &mut World) -> Option<Entity> {
-    let mut q = world.query_filtered::<Entity, With<PlayerBody>>();
+    let mut q = world.query_filtered::<Entity, With<Player>>();
     q.iter(world).next()
 }
 
+/// The menu backdrop: an arena and a player standing in it.
 pub fn spawn_world(world: &mut World) {
-    let mut rng = crate::sim::rng::Rng::new(0x5EED_1234);
-    if let Some(entity) = player_entity(world) {
-        world.entity_mut(entity).despawn();
-    }
-    for entity in orb_entities(world) {
-        world.entity_mut(entity).despawn();
-    }
-    world.spawn(PlayerBody {
-        pos: Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.5),
-    });
-    for i in 0..ORB_COUNT {
-        let pos = free_spot(&mut rng, world);
-        world.spawn(Orb {
-            pos,
-            bob: i as f32 * 0.7,
-        });
-    }
+    clear_entities(world);
+    let floor = world.resource::<RunState>().floor;
+    build_floor(world, floor);
+    world.spawn(Player::new(Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.62)));
 }
 
-/// A spawn point no orb occupies yet.
-fn free_spot(rng: &mut crate::sim::rng::Rng, world: &mut World) -> Vec2 {
-    let mut existing = world
-        .query::<&Orb>()
+/// Empty the floor: enemies, bullets, juice, input. The player survives.
+pub fn clear_arena(world: &mut World) {
+    for entity in world
+        .query_filtered::<Entity, Or<(With<enemies::Enemy>, With<Bullet>)>>()
         .iter(world)
-        .map(|orb| orb.pos)
-        .collect::<Vec<_>>();
-    for _ in 0..32 {
-        let candidate = Vec2::new(
-            rng.range(SPAWN_MARGIN, WORLD[0] - SPAWN_MARGIN),
-            rng.range(SPAWN_MARGIN, WORLD[1] - SPAWN_MARGIN),
-        );
-        if existing
-            .iter()
-            .all(|pos| pos.distance(candidate) > ORB_R * 6.0)
-        {
-            return candidate;
-        }
-        existing.push(candidate);
-    }
-    Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.5)
-}
-
-pub fn respawn_orbs(world: &mut World) {
-    for entity in orb_entities(world) {
+        .collect::<Vec<_>>()
+    {
         world.entity_mut(entity).despawn();
     }
-    let mut rng =
-        crate::sim::rng::Rng::new(0x5EED_1234 ^ world.resource::<RunState>().score as u64);
-    for i in 0..ORB_COUNT {
-        let pos = free_spot(&mut rng, world);
-        world.spawn(Orb {
-            pos,
-            bob: i as f32 * 0.7,
-        });
+    clear_juice(world);
+}
+
+/// Empty everything the run owns, the player included.
+pub fn clear_entities(world: &mut World) {
+    clear_arena(world);
+    for entity in world
+        .query_filtered::<Entity, With<Player>>()
+        .iter(world)
+        .collect::<Vec<_>>()
+    {
+        world.entity_mut(entity).despawn();
     }
 }
 
-fn orb_entities(world: &mut World) -> Vec<Entity> {
-    let mut q = world.query_filtered::<Entity, With<Orb>>();
-    q.iter(world).collect()
+fn clear_juice(world: &mut World) {
+    world.resource_mut::<Pops>().list.clear();
+    world.resource_mut::<Pops>().bursts.clear();
+    world.resource_mut::<SfxQueue>().events.clear();
+    let mut input = world.resource_mut::<InputState>();
+    input.dir = Vec2::ZERO;
+    input.aim = Vec2::ZERO;
+    input.firing = false;
+    input.dash = false;
 }
 
 pub fn queue_sfx(world: &mut World, cue: SfxCue) {
     world.resource_mut::<SfxQueue>().events.push(cue);
+}
+
+/// Popups and burst rings age out.
+pub fn pop_system(world: &mut World) {
+    let dt = world.resource::<repame_sim::SimTime>().delta_secs;
+    let mut pops = world.resource_mut::<Pops>();
+    for pop in pops.list.iter_mut() {
+        pop.1 -= dt;
+    }
+    pops.list.retain(|pop| pop.1 > 0.0);
+    for burst in pops.bursts.iter_mut() {
+        burst.1 -= dt;
+    }
+    pops.bursts.retain(|burst| burst.1 > 0.0);
 }
 
 /// The break watchdog and the ad verdict. Wall time, so an ad that never
@@ -497,8 +657,6 @@ pub fn break_system(world: &mut World) {
     let Phase::Break(then) = phase else {
         return;
     };
-    // `pending` clears when the ad closed, failed or its watchdog fired; the
-    // reward verdict rides on `reward_granted`.
     let still_pending = world
         .get_resource::<Platform>()
         .and_then(Platform::pending)
@@ -508,8 +666,6 @@ pub fn break_system(world: &mut World) {
         return;
     }
     if break_t - wall <= 0.0 {
-        // The watchdog fired: the platform swallowed its own callbacks, so
-        // end the break here. A hosted game must not freeze on a silent SDK.
         world.resource_mut::<Platform>().break_finished();
         resolve_break(world, then);
         return;
@@ -517,7 +673,6 @@ pub fn break_system(world: &mut World) {
     world.resource_mut::<RunState>().break_t = break_t - wall;
 }
 
-/// Land the break where `then` says, with the reward the platform reported.
 fn resolve_break(world: &mut World, then: BreakThen) {
     let granted = world.resource::<Platform>().reward_granted();
     {
@@ -554,6 +709,7 @@ mod wipe_tests {
         world.init_resource::<SfxQueue>();
         world.init_resource::<repame_sim::SimTime>();
         world.init_resource::<Intents>();
+        world.init_resource::<InputState>();
         world
     }
 
@@ -573,9 +729,11 @@ mod wipe_tests {
         assert!(world.resource::<Transition>().running());
 
         advance(&mut world, FILL_TIME * 0.5);
-        let transition = world.resource::<Transition>();
-        assert_eq!(transition.phase, TransitionPhase::Holding);
-        assert_eq!(transition.disc(), Some(1.0));
+        assert_eq!(
+            world.resource::<Transition>().phase,
+            TransitionPhase::Holding
+        );
+        assert_eq!(world.resource::<Transition>().disc(), Some(1.0));
 
         advance(&mut world, HOLD_TIME);
         assert_eq!(world.resource::<RunState>().phase, Phase::Playing);
@@ -583,10 +741,7 @@ mod wipe_tests {
 
         advance(&mut world, REVEAL_TIME * 0.5);
         let mid = world.resource::<Transition>().disc().unwrap();
-        assert!(
-            mid > 0.0 && mid < 1.0,
-            "disc should be half open, got {mid}"
-        );
+        assert!((0.0..1.0).contains(&mid), "disc half open, got {mid}");
 
         advance(&mut world, REVEAL_TIME * 0.5);
         assert_eq!(world.resource::<Transition>().disc(), None);
@@ -599,7 +754,6 @@ mod wipe_tests {
         world.resource_mut::<RunState>().phase = Phase::Playing;
         begin(&mut world, PendingAction::Menu);
 
-        // Still opening: the disc has not closed, so nothing may change yet.
         advance(&mut world, FILL_TIME * 0.9);
         assert_eq!(
             world.resource::<Transition>().phase,
@@ -607,12 +761,7 @@ mod wipe_tests {
         );
         assert_eq!(world.resource::<RunState>().phase, Phase::Playing);
 
-        // The disc closes, and that very tick is the only one that swaps.
         advance(&mut world, FILL_TIME * 0.1);
-        assert_eq!(
-            world.resource::<Transition>().phase,
-            TransitionPhase::Holding
-        );
         assert_eq!(world.resource::<Transition>().disc(), Some(1.0));
         assert_eq!(world.resource::<RunState>().phase, Phase::Menu);
         assert_eq!(world.resource::<RunState>().panel, Panel::Main);

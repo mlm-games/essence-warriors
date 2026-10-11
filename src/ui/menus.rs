@@ -15,9 +15,9 @@ pub fn compose_main(ui: &SharedUi, s: f32, vp: [f32; 2], sink: &Sink) -> View {
             .align_items(AlignItems::CENTER),
     )
     .child((
-        centered("WEB GAME", 62.0, s),
-        centered("COLLECT ORBS BEFORE THE CLOCK RUNS OUT", 18.0, s),
-        chip_row("BEST", &ui.best.to_string(), GOLD, s),
+        centered("ESSENCE WARRIORS", 58.0, s),
+        centered("DIVE THE HOLLOW. TAKE WHAT GLOWS.", 18.0, s),
+        chip_row("BEST FLOOR", &ui.best.to_string(), GOLD, s),
         button("PLAY", GOLD, 34.0, s, UiAction::Play, sink, false),
         button(
             if ui.muted { "SOUND OFF" } else { "SOUND ON" },
@@ -40,11 +40,11 @@ pub fn compose_death(ui: &SharedUi, s: f32, vp: [f32; 2], sink: &Sink) -> View {
             .align_items(AlignItems::CENTER),
     )
     .child((
-        centered("TIME UP", 56.0, s),
-        chip_row("SCORE", &ui.score.to_string(), GOLD, s),
-        chip_row("BEST", &ui.best.to_string(), CREAM, s),
+        centered("THE HOLLOW KEEPS YOU", 40.0, s),
+        chip_row("ESSENCE THIS RUN", &ui.score.to_string(), GOLD, s),
+        chip_row("BEST FLOOR", &ui.best.to_string(), CREAM, s),
         if ui.record {
-            centered("NEW RECORD", 21.0, s)
+            centered("NEW BEST FLOOR", 21.0, s)
         } else {
             centered("", 21.0, s)
         },
@@ -75,7 +75,7 @@ pub fn compose_pause(ui: &SharedUi, s: f32, vp: [f32; 2], sink: &Sink) -> View {
     )
     .child((
         centered("PAUSED", 56.0, s),
-        chip_row("SCORE", &ui.score.to_string(), GOLD, s),
+        chip_row("FLOOR", &format!("{}-{}", ui.stage, ui.floor), GOLD, s),
         button("RESUME", GREEN, 28.0, s, UiAction::Pause, sink, false),
         button("MENU", CORAL, 20.0, s, UiAction::Menu, sink, false),
     ));

@@ -1,7 +1,7 @@
 mod hud;
 pub mod menus;
 pub mod palette;
-mod touch;
+pub mod touch;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -52,12 +52,28 @@ pub fn drain_actions(world: &mut World) -> Vec<UiAction> {
 /// Live touch input, shared between the shell and the views.
 pub type TouchHandle = Rc<RefCell<touch::TouchState>>;
 
+/// The dash button: held, not clicked.
+#[derive(Clone, Default)]
+pub struct DashButton {
+    pub down: bool,
+}
+
+pub type DashHandle = Rc<RefCell<DashButton>>;
+
 #[derive(Clone)]
 pub struct SharedUi {
     pub score: i32,
-    pub time_left: f32,
-    pub best: i32,
+    pub best: u32,
     pub record: bool,
+    pub hp: i32,
+    pub max_hp: i32,
+    pub floor: u32,
+    pub stage: u32,
+    pub loop_: u32,
+    pub quota: u32,
+    pub kills: u32,
+    pub weapon: String,
+    pub energy: f32,
     pub muted: bool,
     pub paused: bool,
     /// A modal covers the run but is not the player's own pause.
@@ -68,9 +84,47 @@ pub struct SharedUi {
     pub revives_left: i32,
     /// Live surface in dp.
     pub viewport: Vec2,
-    pub touch: TouchHandle,
+    pub move_stick: TouchHandle,
+    pub aim: TouchHandle,
+    pub dash_btn: DashHandle,
+    /// The desktop cursor in design units, and whether a button is down.
+    pub pointer: Rc<RefCell<Option<Vec2>>>,
+    pub pointer_down: Rc<RefCell<bool>>,
     /// Score popups, lifted and faded by the view.
     pub pops: Vec<PopView>,
+}
+
+impl Default for SharedUi {
+    fn default() -> Self {
+        Self {
+            score: 0,
+            best: 0,
+            record: false,
+            hp: 0,
+            max_hp: 3,
+            floor: 1,
+            stage: 1,
+            loop_: 0,
+            quota: 0,
+            kills: 0,
+            weapon: String::new(),
+            energy: 0.0,
+            muted: false,
+            paused: false,
+            modal: false,
+            phase: Phase::Menu,
+            panel: Panel::Main,
+            revive_pending: false,
+            revives_left: 1,
+            viewport: Vec2::new(DESIGN[0], DESIGN[1]),
+            move_stick: Default::default(),
+            aim: Default::default(),
+            dash_btn: Default::default(),
+            pointer: Default::default(),
+            pointer_down: Default::default(),
+            pops: Vec::new(),
+        }
+    }
 }
 
 impl SharedUi {
@@ -82,42 +136,35 @@ impl SharedUi {
     }
 }
 
-impl Default for SharedUi {
-    fn default() -> Self {
-        Self {
-            score: 0,
-            time_left: 0.0,
-            best: 0,
-            record: false,
-            muted: false,
-            paused: false,
-            modal: false,
-            phase: Phase::Menu,
-            panel: Panel::Main,
-            revive_pending: false,
-            revives_left: 1,
-            viewport: Vec2::new(DESIGN[0], DESIGN[1]),
-            touch: Default::default(),
-            pops: Vec::new(),
-        }
-    }
-}
-
 /// Copy the state the views need out of the world.
-pub fn sync_shared_ui(world: &World, ui: &mut SharedUi) {
+pub fn sync_shared_ui(world: &mut World, ui: &mut SharedUi) {
     let Some(run) = world.get_resource::<RunState>() else {
         return;
     };
-    ui.score = run.score;
-    ui.time_left = run.run_time_left;
+    ui.score = run.essence;
     ui.best = run.best;
     ui.record = run.record;
+    ui.floor = run.floor;
+    ui.stage = run.stage;
+    ui.loop_ = run.loop_;
+    ui.quota = run.quota;
+    ui.kills = run.kills;
     ui.paused = run.paused;
     ui.modal = run.modal();
     ui.phase = run.phase;
     ui.panel = run.panel;
     ui.revive_pending = run.revive_pending;
     ui.revives_left = run.revives_left;
+    if let Some(player) = world
+        .query::<&crate::sim::state::Player>()
+        .iter(world)
+        .next()
+    {
+        ui.hp = player.hp;
+        ui.max_hp = crate::sim::state::MAX_HP;
+        ui.weapon = player.weapon.name().to_string();
+        ui.energy = player.energy / crate::sim::weapons::def(player.weapon).energy_max;
+    }
     if let Some(save) = world.get_resource::<SaveGame>() {
         ui.muted = save.data.muted;
     }
@@ -125,19 +172,22 @@ pub fn sync_shared_ui(world: &World, ui: &mut SharedUi) {
         ui.pops = pops
             .list
             .iter()
-            .map(|(pos, t)| PopView {
+            .map(|(pos, t, amount)| PopView {
                 pos: [pos.x, pos.y],
                 t: *t,
+                amount: *amount,
             })
             .collect();
     }
 }
 
-/// One score popup: world position and remaining life, both in sim terms.
+/// One score popup: world position, remaining life and essence gained, in sim
+/// terms.
 #[derive(Clone, Copy)]
 pub struct PopView {
     pub pos: [f32; 2],
     pub t: f32,
+    pub amount: i32,
 }
 
 /// Score popups, the same cream-on-ink voice as the HUD, lifted as they fade.
@@ -168,7 +218,7 @@ fn pops(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
             )
             .child(label(
                 Modifier::new(),
-                "+1",
+                &format!("+{}", pop.amount),
                 20.0 + 9.0 * (1.0 - frac),
                 CREAM,
                 s,
