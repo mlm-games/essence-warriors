@@ -153,8 +153,9 @@ pub fn hits(world: &mut World) {
     }
 }
 
-/// An enemy touching the player lands one hit and shoves the player clear, so
-/// a crowded floor cannot chew through a life in a single tick.
+/// An enemy touching the player lands one hit, shoves the player clear and
+/// shoves itself clear too: contact that chains means three hearts gone in a
+/// corner with no way to answer it.
 pub fn contact(world: &mut World) {
     if !world.resource::<RunState>().playing() {
         return;
@@ -170,21 +171,33 @@ pub fn contact(world: &mut World) {
     if invuln > 0.0 || hp <= 0 {
         return;
     }
-    let touching: Vec<(Vec2, f32)> = world
-        .query::<&Enemy>()
+    let touching: Vec<(Entity, Vec2, i32)> = world
+        .query::<(Entity, &Enemy)>()
         .iter(world)
-        .map(|enemy| (enemy.pos, def(enemy.kind).radius))
-        .filter(|(epos, er)| epos.distance(ppos) <= er + PLAYER_R)
+        .filter(|(_, enemy)| enemy.pos.distance(ppos) <= def(enemy.kind).radius + PLAYER_R)
+        .map(|(entity, enemy)| (entity, enemy.pos, def(enemy.kind).contact))
         .collect();
-    if touching.is_empty() {
+    let Some((toucher, epos, damage)) = touching.first().copied() else {
         return;
+    };
+    let away = (ppos - epos).normalize_or_zero();
+    hurt(world, damage);
+    if let Ok(mut entity_ref) = world.get_entity_mut(toucher)
+        && let Some(mut enemy) = entity_ref.get_mut::<Enemy>()
+    {
+        // A real stagger, not a nudge: the toucher has to cross the gap again,
+        // so being touched costs a heart and a heartbeat, not the run.
+        enemy.pos = epos + away * (def(enemy.kind).radius + PLAYER_R + 90.0);
+        enemy.vel = away * 240.0;
+        enemy.teleg = 0.0;
+        enemy.phase = 0;
+        enemy.phase_t = 0.0;
     }
-    let away = (ppos - touching[0].0).normalize_or_zero() * 280.0;
-    hurt(world, 1);
     let mut q = world.query::<&mut Player>();
     if let Some(mut player) = q.iter_mut(world).next() {
+        player.pos = ppos + away * 26.0;
         player.dash_dir = away;
-        player.dash_t = 0.12;
+        player.dash_t = 0.14;
     }
 }
 

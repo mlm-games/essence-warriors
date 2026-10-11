@@ -485,7 +485,8 @@ pub fn spawner(world: &mut World) {
     }
     let dt = world.resource::<repame_sim::SimTime>().delta_secs;
     let live = world.query::<&Enemy>().iter(world).count();
-    if live >= MAX_ENEMIES {
+    let floor = world.resource::<RunState>().floor;
+    if live >= arena::live_cap(floor) {
         return;
     }
     let (queue, mut spawn_t, loop_) = {
@@ -493,7 +494,7 @@ pub fn spawner(world: &mut World) {
         (std::mem::take(&mut arena.queue), arena.spawn_t, arena.loop_)
     };
     spawn_t += dt;
-    if spawn_t < arena::SPAWN_PERIOD || queue.is_empty() {
+    if spawn_t < arena::spawn_period(floor) || queue.is_empty() {
         let mut arena = world.resource_mut::<Arena>();
         arena.queue = queue;
         arena.spawn_t = spawn_t;

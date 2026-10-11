@@ -74,6 +74,8 @@ pub struct SharedUi {
     pub kills: u32,
     pub weapon: String,
     pub energy: f32,
+    /// The opening-floor control hint, up until the player has the idea.
+    pub hint: bool,
     pub muted: bool,
     pub paused: bool,
     /// A modal covers the run but is not the player's own pause.
@@ -87,9 +89,6 @@ pub struct SharedUi {
     pub move_stick: TouchHandle,
     pub aim: TouchHandle,
     pub dash_btn: DashHandle,
-    /// The desktop cursor in design units, and whether a button is down.
-    pub pointer: Rc<RefCell<Option<Vec2>>>,
-    pub pointer_down: Rc<RefCell<bool>>,
     /// Score popups, lifted and faded by the view.
     pub pops: Vec<PopView>,
 }
@@ -109,6 +108,7 @@ impl Default for SharedUi {
             kills: 0,
             weapon: String::new(),
             energy: 0.0,
+            hint: false,
             muted: false,
             paused: false,
             modal: false,
@@ -120,8 +120,6 @@ impl Default for SharedUi {
             move_stick: Default::default(),
             aim: Default::default(),
             dash_btn: Default::default(),
-            pointer: Default::default(),
-            pointer_down: Default::default(),
             pops: Vec::new(),
         }
     }
@@ -149,6 +147,7 @@ pub fn sync_shared_ui(world: &mut World, ui: &mut SharedUi) {
     ui.loop_ = run.loop_;
     ui.quota = run.quota;
     ui.kills = run.kills;
+    ui.hint = run.floor == 1 && run.kills < 2 && run.loop_ == 0;
     ui.paused = run.paused;
     ui.modal = run.modal();
     ui.phase = run.phase;

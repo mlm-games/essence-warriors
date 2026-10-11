@@ -6,7 +6,7 @@
 use bevy_ecs::prelude::*;
 use glam::Vec2;
 
-use super::enemies::EnemyKind;
+use super::enemies::{EnemyKind, MAX_ENEMIES as MAX_LIVE};
 use super::rng::Rng;
 use super::state::WORLD;
 
@@ -24,8 +24,16 @@ pub struct Block {
     pub max: Vec2,
 }
 
-/// Seconds between spawns, so a floor never dumps its roster at once.
-pub const SPAWN_PERIOD: f32 = 0.55;
+/// Seconds between spawns, so a floor never dumps its roster at once. The
+/// first floors breathe: the opening floor is a lesson, not a swarm.
+pub fn spawn_period(floor: u32) -> f32 {
+    (1.15 - 0.13 * floor as f32).max(0.5)
+}
+
+/// How many enemies may be alive at once on this floor.
+pub fn live_cap(floor: u32) -> usize {
+    (3 + floor as usize).min(MAX_LIVE)
+}
 
 impl Block {
     pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
@@ -81,8 +89,9 @@ pub fn build(floor: u32, loop_: u32) -> Arena {
         blocks,
         queue: roster(floor),
         // The floor is already live when this is built, so the first spawn is
-        // due immediately: an empty arena reads as a broken game.
-        spawn_t: SPAWN_PERIOD,
+        // due a beat after the wipe opens: an empty arena reads as a broken
+        // game, but so does an instant ambush.
+        spawn_t: spawn_period(floor) * 0.7,
         loop_,
     }
 }
@@ -105,9 +114,12 @@ fn roster(floor: u32) -> Vec<EnemyKind> {
         queue.push(boss);
         return queue;
     }
-    let quota = 8 + floor * 2;
+    let quota = (4 + floor * 2) as usize;
     let pool: Vec<EnemyKind> = match floor {
-        1 | 2 => vec![EnemyKind::Wisp, EnemyKind::Wisp, EnemyKind::Spitter],
+        // Floor one is chasers only: a first-time player learns to move and
+        // shoot before anything shoots back from across the room.
+        1 => vec![EnemyKind::Wisp, EnemyKind::Wisp],
+        2 => vec![EnemyKind::Wisp, EnemyKind::Wisp, EnemyKind::Spitter],
         3 | 4 => vec![EnemyKind::Wisp, EnemyKind::Spitter, EnemyKind::Ram],
         6..=8 => vec![
             EnemyKind::Wisp,
@@ -132,7 +144,7 @@ fn roster(floor: u32) -> Vec<EnemyKind> {
         ],
     };
     let mut rng = Rng::new(0x5057 ^ (floor as u64).wrapping_mul(2654435761));
-    let mut queue = Vec::with_capacity(quota as usize);
+    let mut queue = Vec::with_capacity(quota);
     for _ in 0..quota {
         let pick = pool[(rng.randf() * pool.len() as f32) as usize % pool.len()];
         queue.push(pick);

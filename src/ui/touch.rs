@@ -15,9 +15,9 @@ use palette::{TOUCH_BG, TOUCH_CENTER, TOUCH_KNOB, TOUCH_KNOB_DARK, TOUCH_RING, T
 /// How far the knob travels from the origin, in design units.
 const MAX_R: f32 = 46.0;
 /// The move stick only claims the left of the screen.
-const ZONE_X: f32 = 0.45;
-/// The aim stick takes the rest, below the HUD row, so the corner icons stay
-/// reachable.
+/// The move stick claims the left of the screen, the aim stick the rest below
+/// the HUD row so the corner icons stay reachable. Anchors, not pixels.
+const MOVE_ZONE: [f32; 4] = [0.0, 0.0, 0.45, 1.0];
 const AIM_ZONE: [f32; 4] = [0.55, 0.16, 1.0, 1.0];
 
 #[derive(Default)]
@@ -73,8 +73,8 @@ pub fn compose(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
         ui.dash_btn.borrow_mut().down = false;
         return Spacer();
     }
-    let move_zone = stick_zone(ui.move_stick.clone(), s, vp, ZONE_X, 0.0);
-    let aim_zone = stick_zone(ui.aim.clone(), s, vp, AIM_ZONE[0], AIM_ZONE[1]);
+    let move_zone = stick_zone(ui.move_stick.clone(), s, vp, MOVE_ZONE, false);
+    let aim_zone = stick_zone(ui.aim.clone(), s, vp, AIM_ZONE, true);
     let dash = dash_button(ui, s, vp);
     ZStack(Modifier::new().fill_max_size()).child(vec![
         RBox(move_zone).child(Spacer()),
@@ -85,9 +85,20 @@ pub fn compose(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
     ])
 }
 
-fn stick_zone(handle: super::TouchHandle, s: f32, vp: [f32; 2], left: f32, top: f32) -> Modifier {
+/// A stick zone. `consumes` is what separates the two: the aim stick takes
+/// the pointer, the move stick leaves a mouse press unconsumed so the arena
+/// below still sees it and the player keeps shooting while steering. A finger
+/// owns its pointer either way, or one thumb would aim with the hand that is
+/// moving.
+fn stick_zone(
+    handle: super::TouchHandle,
+    s: f32,
+    vp: [f32; 2],
+    anchors: [f32; 4],
+    consumes: bool,
+) -> Modifier {
     handle.borrow_mut().scale = s;
-    palette::rect(vp, s, [left, top, 1.0, 1.0], [0.0; 4])
+    palette::rect(vp, s, anchors, [0.0; 4])
         .on_pointer_down({
             let handle = handle.clone();
             move |e: PointerEvent| {
@@ -99,7 +110,9 @@ fn stick_zone(handle: super::TouchHandle, s: f32, vp: [f32; 2], left: f32, top: 
                 touch.active = true;
                 touch.value = Vec2::ZERO;
                 touch.origin = design_pos(e.window_position, touch.scale);
-                e.consume();
+                if consumes {
+                    e.consume();
+                }
             }
         })
         .on_pointer_move({
@@ -118,7 +131,9 @@ fn stick_zone(handle: super::TouchHandle, s: f32, vp: [f32; 2], left: f32, top: 
                     delta = delta.normalize_or_zero() * MAX_R;
                 }
                 touch.value = delta / MAX_R;
-                e.consume();
+                if consumes {
+                    e.consume();
+                }
             }
         })
         .on_pointer_up(release_for(&handle))

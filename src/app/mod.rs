@@ -120,7 +120,8 @@ impl App {
     }
 
     /// One frame. `dt` is wall time; the sim banks it and steps at its fixed
-    /// rate.
+    /// rate. Rendering is the tail: `tick` is the whole game loop minus the
+    /// view tree, so a headless harness can drive real frames.
     pub fn view(&mut self, sched: &mut Scheduler, ctx: &RenderContext, dt: Duration) -> View {
         request_frame();
         install_game_shortcuts(
@@ -129,12 +130,26 @@ impl App {
             SHORTCUT_RESTART,
             SHORTCUT_CONFIRM,
         );
+        self.tick(sched, dt);
+        sync_shared_ui(&mut self.sim.world, &mut self.ui);
+        self.compose(ctx)
+    }
+
+    /// Everything a frame does before it draws: poll hardware, feed input,
+    /// fold in the platform, drain the UI's intents, step the sim and the
+    /// rigs, and sync the audio director.
+    pub fn tick(&mut self, sched: &Scheduler, dt: Duration) {
         self.staging.borrow_mut().feed_polled(sched);
-        self.held = self.staging.borrow().held.clone();
+        // Held state comes off the polled set, which the engine owns and
+        // repairs; the staging's copy only ever sees key events, so a press
+        // that arrives while the window is rebuilding its focus would be
+        // missing from it. Edges (pause, restart, confirm) still come through
+        // the staging, which is where the platform feeds them.
+        self.held = sched.held_keys.clone();
         self.viewport_dp = prepare_viewport(sched);
         self.ui.viewport = Vec2::new(self.viewport_dp[0], self.viewport_dp[1]);
         self.feed_shortcuts();
-        self.feed_input();
+        self.feed_input(sched);
         // The platform folds in ads, pause and cloud saves. The rigs are
         // parsed at boot, so the first frame is playable and `game_ready` may
         // go out.
@@ -149,8 +164,11 @@ impl App {
         let steps = self.advance(dt);
         self.rigs.tick(steps);
         self.sync_audio(dt);
-        sync_shared_ui(&mut self.sim.world, &mut self.ui);
-        self.compose(ctx)
+    }
+
+    /// The sim world, for a harness that wants to assert on it.
+    pub fn world(&mut self) -> &mut bevy_ecs::world::World {
+        &mut self.sim.world
     }
 
     /// Shortcut edges (Escape / R / Enter) become sim intents, the same route
@@ -169,11 +187,12 @@ impl App {
         }
     }
 
-    /// One input frame, merged from three sources: keys and the mouse on
-    /// desktop, the two sticks and the dash button on touch. The aim stick
-    /// wins when held; otherwise the mouse aims, and firing follows the aim
-    /// button or the stick being out.
-    fn feed_input(&mut self) {
+    /// One input frame, merged from four sources: keys and the polled mouse
+    /// on desktop, the two sticks and the dash button on touch. Mouse aim
+    /// comes off the scheduler's pointer position rather than a view
+    /// callback, so no overlay between the cursor and the arena can swallow
+    /// it; touch aim comes from the aim stick, which auto-fires while held.
+    pub fn feed_input(&mut self, sched: &Scheduler) {
         let x = i32::from(self.key(PhysicalKey::KeyD) || self.key(PhysicalKey::ArrowRight))
             - i32::from(self.key(PhysicalKey::KeyA) || self.key(PhysicalKey::ArrowLeft));
         let y = i32::from(self.key(PhysicalKey::KeyS) || self.key(PhysicalKey::ArrowDown))
@@ -193,15 +212,18 @@ impl App {
             .map(|p| p.pos);
         let mut aim = if aim_stick.length_squared() > 0.02 {
             aim_stick.normalize_or_zero()
-        } else if let (Some(pos), Some(pointer)) = (player_pos, *self.ui.pointer.borrow()) {
-            let delta = pointer - pos;
-            if delta.length_squared() > 4.0 {
-                delta.normalize_or_zero()
-            } else {
-                Vec2::ZERO
-            }
         } else {
-            Vec2::ZERO
+            match (player_pos, self.cursor_in_design(sched)) {
+                (Some(pos), Some(at)) => {
+                    let delta = at - pos;
+                    if delta.length_squared() > 4.0 {
+                        delta.normalize_or_zero()
+                    } else {
+                        Vec2::ZERO
+                    }
+                }
+                _ => Vec2::ZERO,
+            }
         };
         // Nothing to aim at yet: shoot where you walk, so the first floor
         // never feels like a dead stick.
@@ -210,8 +232,10 @@ impl App {
         }
 
         let firing =
-            self.ui.aim.borrow().active || self.pointer_down() || self.key(PhysicalKey::KeyJ);
-        let dash = self.ui.dash_btn.borrow().down || self.pressed(PhysicalKey::Space);
+            self.ui.aim.borrow().active || sched.mouse_primary || self.key(PhysicalKey::KeyJ);
+        let dash = self.ui.dash_btn.borrow().down
+            || sched.mouse_secondary
+            || self.pressed(PhysicalKey::Space);
 
         let playing = self.sim.world.resource::<RunState>().playing();
         // A finger that is still down when the run ends must not keep walking
@@ -231,6 +255,18 @@ impl App {
         self.was_held = self.held.clone();
     }
 
+    /// The polled cursor on the design grid: physical px to dp by the density
+    /// scale, then to design units by the grid scale.
+    fn cursor_in_design(&self, sched: &Scheduler) -> Option<Vec2> {
+        let (x, y) = sched.pointer_pos_px?;
+        let density = repose_core::locals::effective_density_scale().max(1e-6);
+        let s = self.ui.ui_scale();
+        if s <= 0.0 {
+            return None;
+        }
+        Some(Vec2::new(x / density, y / density) / s)
+    }
+
     fn key(&self, key: PhysicalKey) -> bool {
         self.held.contains(&key)
     }
@@ -238,10 +274,6 @@ impl App {
     /// The edge of a press, so a dash is one dash.
     fn pressed(&self, key: PhysicalKey) -> bool {
         self.held.contains(&key) && !self.was_held.contains(&key)
-    }
-
-    fn pointer_down(&self) -> bool {
-        *self.ui.pointer_down.borrow()
     }
 
     fn apply_action(&mut self, action: UiAction) {
@@ -260,7 +292,7 @@ impl App {
     /// ad is up, and only the gameplay schedule itself is gated on the run
     /// being live. That is the Godot original's `PAUSABLE` gate: the schedule
     /// stops, the shell keeps running.
-    fn advance(&mut self, dt: Duration) -> u32 {
+    pub fn advance(&mut self, dt: Duration) -> u32 {
         let run = self.sim.world.resource::<RunState>();
         let live = run.playing() && !run.transitional();
         let suspended = self.platform.suspends_gameplay() && !run.transitional();
@@ -290,7 +322,6 @@ impl App {
     }
 
     fn compose(&mut self, ctx: &RenderContext) -> View {
-        let arena = arena_layer(&self.ui);
         let world = self
             .rigs
             .world_view(&mut self.sim.world, ctx, self.viewport_dp);
@@ -322,7 +353,7 @@ impl App {
                     false
                 }),
         )
-        .child((arena, world, root, wipe))
+        .child((world, root, wipe))
     }
 
     /// The gold disc of the scene wipe. It is a square box pinned by
@@ -352,39 +383,6 @@ impl App {
         )
         .child(Spacer())
     }
-}
-
-/// The desktop mouse: where the cursor is, in design units, and whether a
-/// button is down. Sits below the HUD, so the corner icons stay clickable.
-fn arena_layer(ui: &SharedUi) -> View {
-    let s = ui.ui_scale();
-    let move_pointer = ui.pointer.clone();
-    let down = ui.pointer_down.clone();
-    let down_pointer = ui.pointer.clone();
-    let clear = ui.pointer_down.clone();
-    let clear2 = ui.pointer_down.clone();
-    RBox(
-        Modifier::new()
-            .fill_max_size()
-            .hit_passthrough()
-            .on_pointer_move(move |e| {
-                *move_pointer.borrow_mut() = Some(design(e.window_position, s));
-            })
-            .on_pointer_down(move |e| {
-                *down.borrow_mut() = true;
-                *down_pointer.borrow_mut() = Some(design(e.window_position, s));
-            })
-            .on_pointer_up(move |_| *clear.borrow_mut() = false)
-            .on_pointer_cancel(move |_| *clear2.borrow_mut() = false),
-    )
-    .child(Spacer())
-}
-
-/// A window position in design units: the widget tree lays out in dp.
-fn design(px: repose_core::Vec2, scale: f32) -> Vec2 {
-    let density = repose_core::locals::effective_density_scale().max(1e-6);
-    let scale = density * scale.max(1e-6);
-    Vec2::new(px.x / scale, px.y / scale)
 }
 
 /// The design view in dp: the polled surface divided by the density scale, so

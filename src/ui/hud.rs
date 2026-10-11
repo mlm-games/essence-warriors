@@ -53,7 +53,31 @@ pub fn compose(ui: &SharedUi, s: f32, vp: [f32; 2], sink: &Sink) -> View {
         ),
         icon_button("menu", s, UiAction::Menu, sink, false),
     ));
-    ZStack(Modifier::new().fill_max_size()).child(vec![left, centre, cluster])
+    ZStack(Modifier::new().fill_max_size()).child(vec![left, centre, cluster, hint(ui, s, vp)])
+}
+
+/// The opening-floor control hint: one line, centred low, gone the moment the
+/// player has landed two kills.
+fn hint(ui: &SharedUi, s: f32, vp: [f32; 2]) -> View {
+    if !ui.hint {
+        return Spacer();
+    }
+    RBox(
+        rect(
+            vp,
+            s,
+            [0.0; 4],
+            [0.0, vp[1] / s - 74.0, vp[0] / s, vp[1] / s - 34.0],
+        )
+        .hit_passthrough(),
+    )
+    .child(label(
+        Modifier::new().align_self_center(),
+        "MOVE WASD · AIM MOUSE · HOLD TO FIRE · SPACE DASH",
+        17.0,
+        CREAM,
+        s,
+    ))
 }
 
 /// One heart per hit point, filled per hit point, the empty one ink-tinted.

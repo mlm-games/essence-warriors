@@ -17,11 +17,11 @@ pub const MAX_FLOOR: u32 = 5;
 /// What a rewarded revive pays back.
 pub const REVIVE_SECONDS: f32 = 15.0;
 pub const PLAYER_R: f32 = 17.0;
-pub const PLAYER_SPEED: f32 = 360.0;
+pub const PLAYER_SPEED: f32 = 380.0;
 pub const DASH_SPEED: f32 = 940.0;
 pub const DASH_TIME: f32 = 0.16;
 pub const DASH_CD: f32 = 7.0;
-pub const INVULN: f32 = 0.6;
+pub const INVULN: f32 = 0.9;
 pub const MAX_HP: i32 = 3;
 /// Score popup lifetime, seconds.
 pub const POP_LIFE: f32 = 0.7;
@@ -372,7 +372,7 @@ pub fn start_run(world: &mut World) {
     }
     build_floor(world, 1);
     let mut player = Player::new(Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.62));
-    player.invuln = 1.2;
+    player.invuln = 1.8;
     world.spawn(player);
     world.resource_mut::<Platform>().gameplay_start();
     world.resource_mut::<Pops>().list.clear();
