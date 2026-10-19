@@ -7,8 +7,8 @@ use bevy_ecs::prelude::*;
 use glam::Vec2;
 
 use super::enemies::{EnemyKind, MAX_ENEMIES as MAX_LIVE};
-use super::rng::Rng;
 use super::state::WORLD;
+use repame_sim::rng::{Rng as _, SimRng};
 
 #[derive(Resource, Clone, Debug, Default)]
 pub struct Arena {
@@ -51,16 +51,16 @@ impl Block {
 }
 
 /// A spawn point on an edge, clear of the walls.
-pub fn spawn_edge(rng: &mut Rng) -> Vec2 {
-    let side = rng.randf();
+pub fn spawn_edge(rng: &mut SimRng) -> Vec2 {
+    let side = rng.unit_f32();
     if side < 0.25 {
-        Vec2::new(rng.range(80.0, WORLD[0] - 80.0), 76.0)
+        Vec2::new(rng.random_range(80.0..WORLD[0] - 80.0), 76.0)
     } else if side < 0.5 {
-        Vec2::new(rng.range(80.0, WORLD[0] - 80.0), WORLD[1] - 76.0)
+        Vec2::new(rng.random_range(80.0..WORLD[0] - 80.0), WORLD[1] - 76.0)
     } else if side < 0.75 {
-        Vec2::new(76.0, rng.range(80.0, WORLD[1] - 80.0))
+        Vec2::new(76.0, rng.random_range(80.0..WORLD[1] - 80.0))
     } else {
-        Vec2::new(WORLD[0] - 76.0, rng.range(80.0, WORLD[1] - 80.0))
+        Vec2::new(WORLD[0] - 76.0, rng.random_range(80.0..WORLD[1] - 80.0))
     }
 }
 
@@ -68,16 +68,16 @@ pub fn spawn_edge(rng: &mut Rng) -> Vec2 {
 /// the cover has to work around.
 pub fn cover(floor: u32, loop_: u32) -> Arena {
     let mut rng =
-        Rng::new(0xA3E7 ^ (floor as u64).wrapping_mul(0x9E37_79B9) ^ (loop_ as u64) << 32);
+        SimRng::seeded(0xA3E7 ^ (floor as u64).wrapping_mul(0x9E37_79B9) ^ (loop_ as u64) << 32);
     let mut blocks = Vec::new();
     let wanted = (5 + floor / 3).min(12) as usize;
     let centre = Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.5);
     for _ in 0..wanted {
         for _ in 0..36 {
-            let w = rng.range(64.0, 190.0);
-            let h = rng.range(52.0, 150.0);
-            let x = rng.range(90.0, WORLD[0] - w - 90.0);
-            let y = rng.range(84.0, WORLD[1] - h - 84.0);
+            let w = rng.random_range(64.0f32..190.0);
+            let h = rng.random_range(52.0f32..150.0);
+            let x = rng.random_range(90.0..WORLD[0] - w - 90.0);
+            let y = rng.random_range(84.0..WORLD[1] - h - 84.0);
             let block = Block::new(x, y, w, h);
             let mid = (block.min + block.max) * 0.5;
             if mid.distance(centre) < 168.0 {

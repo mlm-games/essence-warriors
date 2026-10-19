@@ -7,9 +7,9 @@ use bevy_ecs::prelude::*;
 use glam::Vec2;
 
 use super::arena::{self, Arena, push_out, spawn_edge};
-use super::rng::Rng;
 use super::state::{Bullet, POP_LIFE, Player, Pops, RunState, SfxCue, WORLD, queue_sfx};
 use super::status::{self, Status, Statuses};
+use repame_sim::rng::{Rng as _, SimRng};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EnemyKind {
@@ -404,7 +404,7 @@ pub fn ai(world: &mut World) {
     let blocks = world.resource::<Arena>().blocks.clone();
     let floor = world.resource::<RunState>().floor as u64;
     let kills = world.resource::<RunState>().kills as u64;
-    let mut rng = Rng::new(floor.wrapping_mul(7919) ^ kills);
+    let mut rng = SimRng::seeded(floor.wrapping_mul(7919) ^ kills);
 
     struct Step {
         entity: Entity,
@@ -577,7 +577,7 @@ fn enemy_bullet(
     enraged: bool,
     shots: &mut Vec<Bullet>,
     adds: &mut Vec<(EnemyKind, Vec2, bool)>,
-    rng: &mut Rng,
+    rng: &mut SimRng,
 ) {
     if enemy.kind == EnemyKind::Boar {
         if *phase == 0 && dist < 320.0 && enemy.t > 0.6 {
@@ -692,7 +692,10 @@ fn enemy_bullet(
         if *next_add <= 0.0 {
             *next_add = period * 2.0;
             for _ in 0..2 {
-                let jitter = Vec2::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0));
+                let jitter = Vec2::new(
+                    rng.random_range(-1.0f32..1.0),
+                    rng.random_range(-1.0f32..1.0),
+                );
                 let at = (enemy.pos - dir * (spec.radius + 40.0) + jitter * 40.0).clamp(
                     Vec2::splat(60.0),
                     Vec2::new(WORLD[0] - 60.0, WORLD[1] - 60.0),
@@ -740,7 +743,7 @@ pub fn spawner(world: &mut World) {
         return;
     }
     let kind = queue[0];
-    let mut rng = Rng::new(world.resource::<RunState>().floor as u64 * 104729 + live as u64);
+    let mut rng = SimRng::seeded(world.resource::<RunState>().floor as u64 * 104729 + live as u64);
     let champion = arena::is_champion_room(floor);
     let pos = if is_boss(kind) {
         Vec2::new(WORLD[0] * 0.5, WORLD[1] * 0.34)
@@ -776,7 +779,7 @@ pub fn deaths(world: &mut World) {
     let loop_ = world.resource::<RunState>().loop_;
     let kills = world.resource::<RunState>().kills as u64;
     let character = world.resource::<RunState>().character;
-    let mut rng = Rng::new(0xD20D5 ^ kills.wrapping_mul(7919));
+    let mut rng = SimRng::seeded(0xD20D5 ^ kills.wrapping_mul(7919));
     let mut gold_mult = 1.0;
     if let Some(player) = world.query::<&Player>().iter(world).next()
         && super::buffs::has(player, super::buffs::BuffId::Cascade)
@@ -822,7 +825,7 @@ pub fn deaths(world: &mut World) {
             pickup: super::state::Pickup::Essence { amount: dropped },
         });
         let orb_chance = if is_boss(kind) { 1.0 } else { 0.12 };
-        if rng.randf() < orb_chance {
+        if rng.unit_f32() < orb_chance {
             world.spawn(super::state::Drop {
                 pos: at + Vec2::new(14.0, 0.0),
                 bob: 0.0,

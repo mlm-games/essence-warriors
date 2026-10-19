@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 use super::buffs;
 use super::enemies::Enemy;
 use super::heroes;
-use super::rng::Rng;
 use super::state::{Bullet, POP_LIFE, Player, Pops, RunState, SfxCue, WeaponSlot, queue_sfx};
 use super::status::Status;
+use repame_sim::rng::{Rng as _, SimRng};
 
 pub const COUNT: usize = ALL.len();
 
@@ -2525,8 +2525,8 @@ pub fn loadout(player: &Player, slot: WeaponSlot) -> Shot {
 
 /// Roll a weapon drop. Rarity is a property of the gun, so this weights the
 /// table by rarity and lets the gun fall out of it.
-pub fn roll(rng: &mut Rng, not: WeaponId) -> WeaponSlot {
-    let roll = rng.randf();
+pub fn roll(rng: &mut SimRng, not: WeaponId) -> WeaponSlot {
+    let roll = rng.unit_f32();
     let mut acc = 0.0;
     let mut rarity = Rarity::Common;
     for candidate in RARITIES {
@@ -2542,12 +2542,12 @@ pub fn roll(rng: &mut Rng, not: WeaponId) -> WeaponSlot {
         .filter(|id| def(*id).rarity == rarity && *id != not)
         .collect();
     let id = if pool.is_empty() {
-        ALL[(rng.randf() * ALL.len() as f32) as usize % ALL.len()]
+        ALL[(rng.unit_f32() * ALL.len() as f32) as usize % ALL.len()]
     } else {
-        pool[(rng.randf() * pool.len() as f32) as usize % pool.len()]
+        pool[(rng.unit_f32() * pool.len() as f32) as usize % pool.len()]
     };
-    let prop = if rarity.accepts_prop() && rng.randf() < 0.4 {
-        let pick = PROPS[(rng.randf() * PROPS.len() as f32) as usize % PROPS.len()];
+    let prop = if rarity.accepts_prop() && rng.unit_f32() < 0.4 {
+        let pick = PROPS[(rng.unit_f32() * PROPS.len() as f32) as usize % PROPS.len()];
         pick.fits(&WeaponSlot::new(id)).then_some(pick)
     } else {
         None
@@ -2600,7 +2600,7 @@ pub fn swap(world: &mut World) {
 }
 
 /// Fire the held weapon along `aim`. Returns whether a shot left the barrel.
-pub fn fire(world: &mut World, pos: Vec2, aim: Vec2, rng: &mut Rng) -> bool {
+pub fn fire(world: &mut World, pos: Vec2, aim: Vec2, rng: &mut SimRng) -> bool {
     let Some(shot) = ({
         let mut q = world.query::<&mut Player>();
         let Some(mut player) = q.iter_mut(world).next() else {
@@ -2732,30 +2732,30 @@ pub fn burst_system(world: &mut World) {
         .resource::<repame_sim::SimTime>()
         .elapsed_secs
         .to_bits();
-    let mut rng = super::rng::Rng::new(seed ^ 0x5DEE_CE1D);
+    let mut rng = SimRng::seeded(seed ^ 0x5DEE_CE1D);
     fire_volley(world, at, aim, &shot, 1, &mut rng, 1.0);
 }
 
 /// One round's damage and status after the weapon's crit rule. Every weapon
 /// identity depends on which rule it uses, so this is where a plain gun and an
 /// elemental gun of the same damage number stop being the same gun.
-pub fn resolve_hit(rng: &mut Rng, shot: &Shot) -> (f32, Option<Status>) {
+pub fn resolve_hit(rng: &mut SimRng, shot: &Shot) -> (f32, Option<Status>) {
     match shot.crit_rule {
         // A plain solid projectile doubles.
         Crit::Double => {
-            let crit = rng.randf() < shot.crit;
+            let crit = rng.unit_f32() < shot.crit;
             (shot.damage * if crit { 2.0 } else { 1.0 }, shot.status)
         }
         // An elemental gun trades the double for the status, at the same
         // damage. A hammer does the same, which is why it stuns instead.
         Crit::StatusOnly => {
-            let crit = rng.randf() < shot.crit;
+            let crit = rng.unit_f32() < shot.crit;
             (shot.damage, if crit { shot.status } else { None })
         }
         // Splash cannot crit at all; the status rolls per hit instead.
         Crit::StatusRandom => (
             shot.damage,
-            if rng.randf() < 0.35 {
+            if rng.unit_f32() < 0.35 {
                 shot.status
             } else {
                 None
@@ -2772,7 +2772,7 @@ fn fire_volley(
     aim: Vec2,
     shot: &Shot,
     count: u8,
-    rng: &mut Rng,
+    rng: &mut SimRng,
     mult: f32,
 ) {
     for _ in 0..count.max(1) {
@@ -2798,11 +2798,11 @@ fn fire_volley(
     }
 }
 
-fn radial(world: &mut World, pos: Vec2, shot: &Shot, arms: u8, rng: &mut Rng) {
+fn radial(world: &mut World, pos: Vec2, shot: &Shot, arms: u8, rng: &mut SimRng) {
     let step = std::f32::consts::TAU / arms as f32;
     for i in 0..arms {
         let (dmg, status) = resolve_hit(rng, shot);
-        let dir = rotate(Vec2::X, step * i as f32 + rng.range(-0.05, 0.05));
+        let dir = rotate(Vec2::X, step * i as f32 + rng.random_range(-0.05f32..0.05));
         world.spawn(
             Bullet::shot(
                 pos + dir * 18.0,
@@ -2820,7 +2820,7 @@ fn radial(world: &mut World, pos: Vec2, shot: &Shot, arms: u8, rng: &mut Rng) {
     }
 }
 
-fn lob(world: &mut World, pos: Vec2, aim: Vec2, shot: &Shot, rng: &mut Rng) {
+fn lob(world: &mut World, pos: Vec2, aim: Vec2, shot: &Shot, rng: &mut SimRng) {
     let dir = rotate(aim, jitter(rng, shot));
     let (dmg, status) = resolve_hit(rng, shot);
     world.spawn(
@@ -2876,14 +2876,14 @@ fn beam(world: &mut World, pos: Vec2, aim: Vec2, shot: &Shot, _spec: &WeaponDef)
         .push((pos, pos + aim * reach));
 }
 
-fn jitter(rng: &mut Rng, shot: &Shot) -> f32 {
+fn jitter(rng: &mut SimRng, shot: &Shot) -> f32 {
     if shot.inaccuracy <= 0.0 {
         return 0.0;
     }
     // Inaccuracy is the width of the whole cone, and every bullet lands
     // anywhere in it. Half the cone, in radians.
     let half = (shot.inaccuracy * 0.5) * std::f32::consts::PI / 180.0;
-    rng.range(-half, half)
+    rng.random_range(-half..half)
 }
 
 fn rotate(dir: Vec2, radians: f32) -> Vec2 {

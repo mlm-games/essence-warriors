@@ -9,7 +9,6 @@ use essence_warriors::sim::arena::Arena;
 use essence_warriors::sim::enemies::apply_status;
 use essence_warriors::sim::enemies::{Enemy, EnemyKind};
 use essence_warriors::sim::heroes::CharacterId;
-use essence_warriors::sim::rng::Rng;
 use essence_warriors::sim::rooms::Room;
 use essence_warriors::sim::state::{
     Bullet, InputState, Intents, PendingAction, Phase, Player, Pops, RunState, SfxQueue,
@@ -17,6 +16,7 @@ use essence_warriors::sim::state::{
 };
 use essence_warriors::sim::status::{Status, Statuses};
 use essence_warriors::sim::{build_schedule, platform, save::SaveGame, weapons};
+use repame_sim::rng::SimRng;
 
 fn world() -> World {
     let mut world = World::new();
@@ -647,7 +647,7 @@ fn a_sword_clears_the_bullets_in_its_arc() {
         6.0,
         false,
     ));
-    let mut rng = essence_warriors::sim::rng::Rng::new(7);
+    let mut rng = SimRng::seeded(7);
     let fired = weapons::fire(&mut world, at, Vec2::new(1.0, 0.0), &mut rng);
     assert!(fired, "a sword in hand swings");
     let remaining: Vec<Vec2> = world
@@ -773,7 +773,7 @@ fn a_critical_hit_obeys_the_weapons_own_rule() {
     assert_eq!(shot.crit_rule, Crit::Double);
     let mut doubled = 0;
     for seed in 0..60u64 {
-        let mut rng = Rng::new(seed);
+        let mut rng = SimRng::seeded(seed);
         let (dmg, _) = resolve_hit(&mut rng, &shot);
         if dmg > shot.damage {
             doubled += 1;
@@ -790,7 +790,7 @@ fn a_critical_hit_obeys_the_weapons_own_rule() {
     assert_eq!(shot.crit_rule, Crit::StatusOnly);
     let mut burned = 0;
     for seed in 0..60u64 {
-        let mut rng = Rng::new(seed);
+        let mut rng = SimRng::seeded(seed);
         let (dmg, status) = resolve_hit(&mut rng, &shot);
         assert_eq!(
             dmg, shot.damage,
@@ -810,7 +810,7 @@ fn a_critical_hit_obeys_the_weapons_own_rule() {
     let shot = held(&mut world);
     assert_eq!(shot.crit_rule, Crit::StatusRandom);
     for seed in 0..60u64 {
-        let mut rng = Rng::new(seed);
+        let mut rng = SimRng::seeded(seed);
         assert_eq!(resolve_hit(&mut rng, &shot).0, shot.damage);
     }
 

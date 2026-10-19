@@ -1,6 +1,6 @@
 //! The art layer: renamite rigs for the player and the pickups, drawn shapes
 //! for everything else. `.ren` text is the source of truth and what ships
-//! (`include_str!`); `repame-actors` paints each rig as a Repose view, so art
+//! (`include_str!`); `repame-view2d` paints each rig as a Repose view, so art
 //! is vector and resolution independent.
 //!
 //! Hosts are `Rc<RefCell<..>>` and therefore `!Send`: they live here in the
@@ -11,7 +11,7 @@
 
 use bevy_ecs::prelude::*;
 use glam::Vec2;
-use repame_actors::{PlayerHostRef, actors_view, host_from_str};
+use repame_view2d::{PlayerHostRef, actors_view, host_from_str};
 use repose_core::prelude::{Color, Modifier, View};
 use repose_core::{Dp, RenderContext};
 use repose_ui::{Box as RBox, Spacer, ViewExt as _, ZStack};

@@ -9,12 +9,12 @@ use glam::Vec2;
 use super::arena;
 use super::buffs;
 use super::enemies::{self, EnemyKind};
-use super::rng::Rng;
 use super::state::{
     Bullet, Chest, Drop, PendingAction, Phase, Pickup, Player, RunState, SfxCue, Shrine, WORLD,
     begin, queue_sfx,
 };
 use super::weapons::{self, WeaponId};
+use repame_sim::rng::{Rng as _, SimRng};
 
 /// How close the player has to get to a door to take it.
 pub const DOOR_REACH: f32 = 54.0;
@@ -95,7 +95,7 @@ pub const BANNER_TIME: f32 = 1.6;
 /// The room for a floor: its kind, its cover, its roster and its four doors.
 pub fn build(floor: u32, loop_: u32) -> (arena::Arena, Room) {
     let mut rng =
-        Rng::new(0xD00D ^ (floor as u64).wrapping_mul(0x9E37_79B9) ^ ((loop_ as u64) << 32));
+        SimRng::seeded(0xD00D ^ (floor as u64).wrapping_mul(0x9E37_79B9) ^ ((loop_ as u64) << 32));
     let _ = &mut rng;
     let boss = arena::boss_of(floor);
     // The champion room is a layout decision, not a level decision: a level has
@@ -163,9 +163,9 @@ fn roster(floor: u32, kind: RoomKind) -> Vec<EnemyKind> {
         ],
     };
     let mut rng =
-        Rng::new(0x5057 ^ (floor as u64).wrapping_mul(2_654_435_761) ^ (elite as u64) << 40);
+        SimRng::seeded(0x5057 ^ (floor as u64).wrapping_mul(2_654_435_761) ^ (elite as u64) << 40);
     (0..quota)
-        .map(|_| pool[(rng.randf() * pool.len() as f32) as usize % pool.len()])
+        .map(|_| pool[(rng.unit_f32() * pool.len() as f32) as usize % pool.len()])
         .collect()
 }
 
@@ -244,8 +244,8 @@ pub fn spawn_chest(world: &mut World, at: Vec2) {
 
 /// Open a chest: coins, energy and occasionally a weapon or a potion. The roll
 /// leans on energy, because a dry run cannot finish a room.
-pub fn open_chest(world: &mut World, at: Vec2, rng: &mut Rng) {
-    let roll = rng.randf();
+pub fn open_chest(world: &mut World, at: Vec2, rng: &mut SimRng) {
+    let roll = rng.unit_f32();
     if roll < 0.42 {
         let held = world
             .query::<&Player>()
@@ -255,9 +255,9 @@ pub fn open_chest(world: &mut World, at: Vec2, rng: &mut Rng) {
             .unwrap_or(WeaponId::Magpin);
         spawn(world, at, Pickup::Weapon(weapons::roll(rng, held)));
     } else {
-        let purse = 2 + (rng.randf() * 3.0) as i32;
+        let purse = 2 + (rng.unit_f32() * 3.0) as i32;
         spawn(world, at, Pickup::Essence { amount: purse });
-        let orbs = 2 + (rng.randf() * 2.0) as i32;
+        let orbs = 2 + (rng.unit_f32() * 2.0) as i32;
         for orb in 0..orbs {
             spawn(
                 world,
@@ -265,7 +265,7 @@ pub fn open_chest(world: &mut World, at: Vec2, rng: &mut Rng) {
                 Pickup::Essence { amount: 8 },
             );
         }
-        if rng.randf() < 0.25 {
+        if rng.unit_f32() < 0.25 {
             spawn(world, at + Vec2::new(24.0, -18.0), Pickup::Heart);
         }
     }

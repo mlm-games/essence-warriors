@@ -3,6 +3,7 @@
 //! same numbers, and a build emerges from choices instead of a stat screen.
 
 use bevy_ecs::prelude::*;
+use repame_sim::rng::{Rng as _, SimRng};
 
 use super::state::{BUFF_SLOTS, Player, RunState, SfxCue, queue_sfx};
 
@@ -185,8 +186,8 @@ pub fn offer_one(world: &mut World) {
         return;
     }
     let seed = world.resource::<RunState>().kills as u64 ^ 0x0FFE12;
-    let mut rng = super::rng::Rng::new(seed);
-    let id = pool[(rng.randf() * pool.len() as f32) as usize % pool.len()];
+    let mut rng = SimRng::seeded(seed);
+    let id = pool[(rng.unit_f32() * pool.len() as f32) as usize % pool.len()];
     apply(world, id);
 }
 
@@ -202,10 +203,10 @@ pub fn offer(world: &mut World, seed: u64) -> [Option<BuffId>; 3] {
     if pool.is_empty() {
         return out;
     }
-    let mut rng = super::rng::Rng::new(seed);
+    let mut rng = SimRng::seeded(seed);
     let mut bag = pool;
     for slot in out.iter_mut() {
-        let index = (rng.randf() * bag.len() as f32) as usize % bag.len();
+        let index = (rng.unit_f32() * bag.len() as f32) as usize % bag.len();
         *slot = Some(bag.remove(index));
     }
     out

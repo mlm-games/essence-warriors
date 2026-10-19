@@ -5,6 +5,7 @@
 
 use bevy_ecs::prelude::*;
 use glam::Vec2;
+use repame_sim::rng::SimRng;
 
 use super::arena::{Arena, push_out};
 use super::buffs;
@@ -692,7 +693,7 @@ pub fn pickups(world: &mut World) {
         {
             chest.opened = true;
         }
-        let mut rng = super::rng::Rng::new((at.x * 13.0) as u64 ^ at.y as u64 ^ 0xC4E57);
+        let mut rng = SimRng::seeded((at.x * 13.0) as u64 ^ at.y as u64 ^ 0xC4E57);
         super::rooms::open_chest(world, at, &mut rng);
         queue_sfx(world, SfxCue::Chest);
     }
@@ -904,8 +905,7 @@ pub fn player_system(world: &mut World) {
                         player.melee_cd = weapons::loadout(&player, player.weapon()).period;
                     }
                 }
-                let mut rng =
-                    super::rng::Rng::new(0x5EED ^ world.resource::<RunState>().kills as u64);
+                let mut rng = SimRng::seeded(0x5EED ^ world.resource::<RunState>().kills as u64);
                 weapons::fire(world, pos, input.aim.normalize_or_zero(), &mut rng);
             }
         } else if melee_ready && melee_target_in_reach(world, pos) {
@@ -916,7 +916,7 @@ pub fn player_system(world: &mut World) {
             }
             melee(world, pos, input.aim.normalize_or_zero());
         } else if input.aim.length_squared() > 0.04 {
-            let mut rng = super::rng::Rng::new(0x5EED ^ world.resource::<RunState>().kills as u64);
+            let mut rng = SimRng::seeded(0x5EED ^ world.resource::<RunState>().kills as u64);
             weapons::fire(world, pos, input.aim.normalize_or_zero(), &mut rng);
         }
     }

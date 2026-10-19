@@ -8,7 +8,6 @@ pub mod enemies;
 pub mod heroes;
 pub mod platform;
 pub mod progression;
-pub mod rng;
 pub mod rooms;
 pub mod save;
 pub mod state;
