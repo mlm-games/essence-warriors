@@ -740,6 +740,16 @@ fn a_room_plays_end_to_end_with_weapons_from_the_table() {
             let mut input = world.resource_mut::<InputState>();
             input.aim = aim;
             input.firing = nearest.is_some();
+            input.dir = nearest
+                .map(|(_, e)| {
+                    let to = e - me;
+                    if to.length() > 160.0 {
+                        to.normalize_or_zero()
+                    } else {
+                        Vec2::ZERO
+                    }
+                })
+                .unwrap_or(Vec2::ZERO);
         }
         held.push(player(&mut world).weapon().id);
         run(&mut world, &mut schedule, 1.0 / 60.0);
