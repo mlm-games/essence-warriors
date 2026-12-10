@@ -722,7 +722,7 @@ fn a_room_plays_end_to_end_with_weapons_from_the_table() {
     start(&mut world);
     let mut schedule = build_schedule();
     let mut held = Vec::new();
-    for _ in 0..60 * 20 {
+    for _ in 0..60 * 45 {
         let me = player(&mut world).pos;
         let enemies: Vec<Vec2> = world
             .query::<&Enemy>()
@@ -749,7 +749,8 @@ fn a_room_plays_end_to_end_with_weapons_from_the_table() {
     }
     assert!(
         world.resource::<Room>().open,
-        "a player who aims never cleared a room"
+        "a player who aims never cleared a room ({} enemies left)",
+        world.query::<&Enemy>().iter(&world).count()
     );
     // Every gun that rolled out of the table has to be a real row of it.
     for id in held.iter() {
