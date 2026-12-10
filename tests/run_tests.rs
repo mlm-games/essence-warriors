@@ -722,7 +722,7 @@ fn a_room_plays_end_to_end_with_weapons_from_the_table() {
     start(&mut world);
     let mut schedule = build_schedule();
     let mut held = Vec::new();
-    for _ in 0..60 * 45 {
+    for _ in 0..60 * 90 {
         let me = player(&mut world).pos;
         let enemies: Vec<Vec2> = world
             .query::<&Enemy>()
