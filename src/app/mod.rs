@@ -405,7 +405,8 @@ impl App {
         RBox(
             Modifier::new()
                 .absolute()
-                .offset(Some(Dp(x)), Some(Dp(y)), None, None)
+                .offset_left(Dp(x))
+                .offset_top(Dp(y))
                 .size(Dp(side), Dp(side))
                 .background(palette::GOLD)
                 .clip_rounded(Dp(cover)),
