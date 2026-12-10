@@ -451,6 +451,7 @@ impl AppRuntime {
 }
 
 /// Desktop entry: window, renderer and platform stand-ins.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub fn run_desktop() -> anyhow::Result<()> {
     let _ = env_logger::try_init();
     let mut runtime = AppRuntime {
