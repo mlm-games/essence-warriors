@@ -20,22 +20,22 @@ path = "src/main.rs"
 [dependencies]
 # Engine, from crates.io: the published line is the source of truth, so every
 # renderer-state crate unifies to one copy in one binary.
-repame-sim = "0.3.34"
-repame-shell = "0.3.34"
-repame-audio = "0.3.34"
-repame-view2d = "0.3.34"
-repame-save = "0.3.34"
+repame-sim = "0.3.48"
+repame-shell = "0.3.48"
+repame-audio = "0.3.48"
+repame-view2d = "0.3.48"
+repame-save = "0.3.48"
 # Direct dep: bevy derive macros expand to `bevy_ecs::` paths, so every game
 # crate names it explicitly. Must unify with repame-sim's 0.20.
 bevy_ecs = "0.20"
 # Same glam as repame: shared math types must unify to one version.
 glam = "0.33"
-repose-core = "0.31"
-repose-ui = "0.31"
-repose-text = "0.31"
+repose-core = "0.38"
+repose-ui = "0.38"
+repose-text = "0.38"
 # The lifecycle listener (foreground/background) the shell needs to mute on
 # mobile.
-repose-platform = "0.31"
+repose-platform = "0.38"
 # Cloud save, high score merge, and the wasm localStorage shim.
 game-utils = "0.4"
 # Playgama bridge: Poki, CrazyGames, Y8, GameDistribution et al. behind one API,
